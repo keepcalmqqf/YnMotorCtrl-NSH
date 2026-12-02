@@ -213,7 +213,6 @@ pub fn top_bar(
                 .child(
                     text(move || message.get())
                         .text_sm()
-                        .truncate()
                         .text_color(move || rgb(muted.get())),
                 ),
         )

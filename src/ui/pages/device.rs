@@ -359,6 +359,7 @@ fn device_card(
                                 );
                             }
                         })
+                        .test_id(&format!("connect-{}", path))
                         .px_4()
                         .py_2()
                         .rounded(px(9.0))
