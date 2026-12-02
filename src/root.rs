@@ -12,12 +12,13 @@ use crate::pages::{
     control::control_page, device::device_page, log::log_page, monitor::monitor_page,
     settings::settings_page,
 };
-use crate::protocol::{self, LinkState, MotorCommand, SampleKind, SerialProtocol};
+use crate::protocol::{self, LinkState, MotorCommand, SerialProtocol};
+use crate::sampling::{self, SampleKind, SamplingHandle};
 use crate::shell::{sidebar, top_bar};
 use crate::theme;
 use crate::theme_test;
 use crate::transport::{self, SerialDevice, SerialTransportHandle};
-use crate::types::{PROTOCOL_PIPES, Page, SCAN_FEEDBACK_DELAY, UI_TICK};
+use crate::types::{PROTOCOL_PIPES, PROTOCOL_TICK, Page, SCAN_FEEDBACK_DELAY};
 
 #[component]
 /// The app's root view: the motor control and monitoring UI.
@@ -45,29 +46,35 @@ pub fn App() -> impl IntoElement {
     let message = signal("等待连接串口设备".to_owned());
     let transport: Signal<Option<Arc<SerialTransportHandle>>> = signal(None);
     let protocol = Arc::new(Mutex::new(SerialProtocol::new()));
+    let sampling_handle = SamplingHandle::new(
+        sampling::DEFAULT_CAPACITY,
+        settings.sample_window as usize,
+    );
     let dark = computed(move || theme_test::use_dark(nsh_core::element::dark(), theme_mode.get()));
     effect({
         let theme_mode = theme_mode.clone();
-        let protocol = protocol.clone();
         let uvw_gain = uvw_gain.clone();
+        let sampling_handle = sampling_handle.clone();
         move || {
             set_color_scheme(match theme_mode.get() {
                 config::ThemeMode::System => Appearance::System,
                 config::ThemeMode::Light => Appearance::Light,
                 config::ThemeMode::Dark => Appearance::Dark,
             });
-            protocol.lock().unwrap().set_uvw_gain(uvw_gain.get());
+            sampling_handle.set_uvw_gain(uvw_gain.get());
         }
     });
-    let uvw: Signal<Vec<[f32; 3]>> = signal(Vec::new());
-    let id_iq: Signal<Vec<[f32; 2]>> = signal(Vec::new());
-    let vd_vq: Signal<Vec<[f32; 2]>> = signal(Vec::new());
+    effect({
+        let sample_window = sample_window.clone();
+        let sampling_handle = sampling_handle.clone();
+        move || sampling_handle.set_window(sample_window.get() as usize)
+    });
     let logs = signal(vec![
         format!("{} 系统启动完成", clock_text()),
         format!("{} 协议栈已就绪，CRC8 poly=0x07", clock_text()),
         format!("{} 已注册 {PROTOCOL_PIPES}", clock_text()),
     ]);
-    set_interval(UI_TICK, {
+    set_interval(PROTOCOL_TICK, {
         let protocol = protocol.clone();
         let transport = transport.clone();
         let logs = logs.clone();
@@ -133,6 +140,7 @@ pub fn App() -> impl IntoElement {
     let close_connection = {
         let transport = transport.clone();
         let protocol = protocol.clone();
+        let sampling_handle = sampling_handle.clone();
         let connected = connected.clone();
         let link_online = link_online.clone();
         let connected_port = connected_port.clone();
@@ -140,9 +148,6 @@ pub fn App() -> impl IntoElement {
         let motor_running = motor_running.clone();
         let command_pending = command_pending.clone();
         let pending_running = pending_running.clone();
-        let uvw = uvw.clone();
-        let id_iq = id_iq.clone();
-        let vd_vq = vd_vq.clone();
         move || {
             if let Some(handle) = transport.get() {
                 handle.close();
@@ -153,12 +158,11 @@ pub fn App() -> impl IntoElement {
             link_online.set(false);
             connected_port.set(String::new());
             sampling.set(false);
+            sampling_handle.set_enabled(false);
+            sampling_handle.clear();
             motor_running.set(false);
             command_pending.set(false);
             pending_running.set(None);
-            uvw.set(Vec::new());
-            id_iq.set(Vec::new());
-            vd_vq.set(Vec::new());
         }
     };
 
@@ -172,9 +176,7 @@ pub fn App() -> impl IntoElement {
         let protocol = protocol.clone();
         let logs_paused = logs_paused.clone();
         let sampling = sampling.clone();
-        let uvw = uvw.clone();
-        let id_iq = id_iq.clone();
-        let vd_vq = vd_vq.clone();
+        let sampling_handle = sampling_handle.clone();
         let baud = baud.clone();
         let sample_window = sample_window.clone();
         let speed = speed.clone();
@@ -216,8 +218,7 @@ pub fn App() -> impl IntoElement {
                     let command_sink = command_pending.clone();
                     let pending_sink = pending_running.clone();
                     let message_sink = message.clone();
-                    let sampling_sink = sampling.clone();
-                    let window_sink = sample_window.clone();
+                    let sampling_handle = sampling_handle.clone();
                     let link_sink = link_online.clone();
                     listener.on_data(move |bytes| {
                         if !active_transport
@@ -239,36 +240,20 @@ pub fn App() -> impl IntoElement {
                                         });
                                     }
                                 }
-                                protocol::ProtocolEvent::Sample(kind, values) => {
-                                    if !sampling_sink.get() {
-                                        continue;
-                                    }
-                                    let limit = window_sink.get() as usize;
-                                    match kind {
-                                        SampleKind::Uvw => {
-                                            if values.len() >= 3 {
-                                                uvw.update(|items| {
-                                                    items.push([values[0], values[1], values[2]]);
-                                                    trim(items, limit);
-                                                });
-                                            }
-                                        }
-                                        SampleKind::IdIq => {
-                                            if values.len() >= 2 {
-                                                id_iq.update(|items| {
-                                                    items.push([values[0], values[1]]);
-                                                    trim(items, limit);
-                                                });
-                                            }
-                                        }
-                                        SampleKind::VdVq => {
-                                            if values.len() >= 2 {
-                                                vd_vq.update(|items| {
-                                                    items.push([values[0], values[1]]);
-                                                    trim(items, limit);
-                                                });
-                                            }
-                                        }
+                                protocol::ProtocolEvent::PipeData(payload) => {
+                                    let kind = match payload.pipe {
+                                        protocol::PIPE_UVW => Some(SampleKind::Uvw),
+                                        protocol::PIPE_ID_IQ => Some(SampleKind::IdIq),
+                                        protocol::PIPE_VD_VQ => Some(SampleKind::VdVq),
+                                        _ => None,
+                                    };
+                                    if let Some(kind) = kind {
+                                        // Frames are parsed in the serial
+                                        // thread; the aggregator decodes the
+                                        // payload immediately, keeping any
+                                        // trailing partial group for the next
+                                        // frame. No file, no polling.
+                                        sampling_handle.push(kind, &payload.bytes);
                                     }
                                 }
                                 protocol::ProtocolEvent::Traffic => {}
@@ -451,6 +436,7 @@ pub fn App() -> impl IntoElement {
         let connected = connected.clone();
         let sampling = sampling.clone();
         let message = message.clone();
+        let sampling_handle = sampling_handle.clone();
         move || {
             if !connected.get() {
                 message.set("请先连接设备".to_owned());
@@ -458,9 +444,11 @@ pub fn App() -> impl IntoElement {
             }
             if sampling.get() {
                 sampling.set(false);
+                sampling_handle.set_enabled(false);
                 message.set("采样已停止".to_owned());
             } else {
                 sampling.set(true);
+                sampling_handle.set_enabled(true);
                 message.set(format!("采样中：{PROTOCOL_PIPES}"));
             }
         }
@@ -535,9 +523,7 @@ pub fn App() -> impl IntoElement {
             let sample_window = sample_window.clone();
             let message = message.clone();
             let logs = logs.clone();
-            let uvw = uvw.clone();
-            let id_iq = id_iq.clone();
-            let vd_vq = vd_vq.clone();
+            let sampling_handle = sampling_handle.clone();
             let connect = connect.clone();
             let disconnect = disconnect.clone();
             let scan = scan.clone();
@@ -585,9 +571,7 @@ pub fn App() -> impl IntoElement {
                                 let start_stop_motor = start_stop_motor.clone();
                                 let sampling = sampling.clone();
                                 let sample_window = sample_window.clone();
-                                let uvw = uvw.clone();
-                                let id_iq = id_iq.clone();
-                                let vd_vq = vd_vq.clone();
+                                let sampling_handle = sampling_handle.clone();
                                 let uvw_gain = uvw_gain.clone();
                                 let toggle_sampling = toggle_sampling.clone();
                                 let logs = logs.clone();
@@ -628,9 +612,7 @@ pub fn App() -> impl IntoElement {
                                         connected.clone(),
                                         sampling.clone(),
                                         sample_window.clone(),
-                                        uvw.clone(),
-                                        id_iq.clone(),
-                                        vd_vq.clone(),
+                                        sampling_handle.clone(),
                                         uvw_gain.clone(),
                                         toggle_sampling.clone(),
                                         dark.clone(),

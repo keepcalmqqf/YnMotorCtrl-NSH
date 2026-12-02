@@ -1,4 +1,4 @@
-use crate::protocol;
+use crate::sampling;
 use nsh_core::storage::Storage;
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +45,7 @@ impl Default for AppSettings {
             baud: 115_200,
             sample_window: 1000,
             speed: 1200.0,
-            uvw_gain: protocol::UVW_SHUNT_GAIN,
+            uvw_gain: sampling::UVW_SHUNT_GAIN,
             log_timestamp: true,
             log_font_scale: 1.0,
         }
@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(settings.baud, 115_200);
         assert_eq!(settings.sample_window, SAMPLE_WINDOW_MAX);
         assert_eq!(settings.speed, SPEED_MAX);
-        assert_eq!(settings.uvw_gain, protocol::UVW_SHUNT_GAIN);
+        assert_eq!(settings.uvw_gain, sampling::UVW_SHUNT_GAIN);
         assert!(!settings.log_timestamp);
         assert_eq!(settings.log_font_scale, FONT_SCALE_MAX);
     }

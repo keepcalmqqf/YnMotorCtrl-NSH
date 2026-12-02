@@ -6,6 +6,10 @@ pub const PROTOCOL_PIPES: &str = "pipe0 / pipe3 / pipe4 / pipe5";
 pub const CHANNEL_COLORS: [u32; 3] = [0x2563eb, 0x16a34a, 0xf97316];
 pub const CHANNEL_COLORS_DARK: [u32; 3] = [0x60a5fa, 0x4ade80, 0xfb923c];
 pub const UI_TICK: Duration = Duration::from_millis(50);
+/// Protocol stack tick: 10ms, identical to the firmware's parseService cycle.
+/// Heartbeats, half-frame timeouts and command timeouts are measured in these
+/// ticks (ynDataObject.c), so they must not be driven by the slower UI tick.
+pub const PROTOCOL_TICK: Duration = Duration::from_millis(10);
 pub const SCAN_FEEDBACK_DELAY: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, PartialEq, Eq)]

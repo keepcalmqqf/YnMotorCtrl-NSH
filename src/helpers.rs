@@ -6,6 +6,7 @@ use nsh_core::prelude::*;
 
 use crate::config;
 use crate::protocol;
+use crate::sampling::{SamplePoint, Snapshot};
 use crate::types::{CHANNEL_COLORS, CHANNEL_COLORS_DARK, MonitorTab, PROTOCOL_PIPES, WaveStats};
 
 pub fn channel_colors(dark: bool) -> [u32; 3] {
@@ -79,19 +80,15 @@ pub fn wave_stats(samples: &[f32]) -> WaveStats {
     }
 }
 
-pub fn sample_series(
-    tab: MonitorTab,
-    index: usize,
-    samples3: &[[f32; 3]],
-    samples2: &[[f32; 2]],
-    window: usize,
-) -> Vec<f32> {
-    let recent3 = &samples3[samples3.len().saturating_sub(window)..];
-    let recent2 = &samples2[samples2.len().saturating_sub(window)..];
-    match tab {
-        MonitorTab::Uvw => recent3.iter().map(|sample| sample[index]).collect(),
-        MonitorTab::IdIq | MonitorTab::VdVq => recent2.iter().map(|sample| sample[index]).collect(),
-    }
+/// Extracts one channel's recent values as `f32` from a sampling `Snapshot`.
+/// The snapshot already contains only the visible window.
+pub fn snapshot_series(tab: MonitorTab, index: usize, snapshot: &Snapshot) -> Vec<f32> {
+    let points = match tab {
+        MonitorTab::Uvw => &snapshot.uvw,
+        MonitorTab::IdIq => &snapshot.id_iq,
+        MonitorTab::VdVq => &snapshot.vd_vq,
+    };
+    points.iter().map(|point: &SamplePoint| point.values[index] as f32).collect()
 }
 
 pub fn wave_extent(series: &[&[f32]]) -> f32 {
@@ -124,6 +121,10 @@ pub fn protocol_summary() -> Vec<(&'static str, String)> {
             ),
         ),
         ("接收管道", PROTOCOL_PIPES.to_owned()),
+        (
+            "采样架构",
+            "协议解码即聚合 · 环形缓冲 · 无文件中转".to_owned(),
+        ),
     ]
 }
 
@@ -139,12 +140,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sample_series_uses_only_the_visible_window() {
-        let samples = [[1.0; 3], [2.0; 3], [3.0; 3]];
-        assert_eq!(
-            sample_series(MonitorTab::Uvw, 0, &samples, &[], 2),
-            vec![2.0, 3.0]
-        );
+    fn snapshot_series_reads_the_selected_channel() {
+        let mut snapshot = Snapshot::default();
+        snapshot.uvw.push(SamplePoint {
+            seq: 0,
+            t_us: 10,
+            values: [1.0, 2.0, 3.0],
+        });
+        snapshot.uvw.push(SamplePoint {
+            seq: 1,
+            t_us: 20,
+            values: [4.0, 5.0, 6.0],
+        });
+        assert_eq!(snapshot_series(MonitorTab::Uvw, 0, &snapshot), vec![1.0, 4.0]);
+        assert_eq!(snapshot_series(MonitorTab::VdVq, 1, &snapshot), Vec::<f32>::new());
     }
 
     #[test]

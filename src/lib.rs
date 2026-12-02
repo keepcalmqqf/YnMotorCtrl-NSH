@@ -8,6 +8,7 @@ mod log_view;
 mod pages;
 mod protocol;
 mod root;
+mod sampling;
 mod shell;
 mod theme;
 mod theme_test;

@@ -4,6 +4,24 @@ An app written in Rust: `src/lib.rs` is the crate root (`#[native_module]`), `sr
 component and its state, `src/pages/` holds the five pages, and `nsh.json` names the root component
 (`"root": "App"`).
 
+## Sampling architecture
+
+The sampling pipeline follows `开发记录/采样逻辑.md` from the C++/Qt reference project, ported to a
+no-file, event-driven Rust design:
+
+- `src/protocol.rs` validates `0xAA … 0x55` frames (CRC8 poly `0x07`, `"123456789" → 0xF4`),
+  reassembles pipe0 log lines, and forwards pipe3/4/5 payloads **verbatim** as `PipeData`.
+  It implements the firmware heartbeat contract: `0x10` request → automatic `0x11` reply,
+  ≈500ms idle probe, ≈700ms offline, 50ms half-frame timeout, all driven by a 10ms tick.
+- `src/sampling/` does incremental decoding. A frame's payload can end mid-group (`MAX_PAYLOAD =
+  58` is neither a multiple of 6 nor 8), so each pipe keeps a `< group_size` tail and only emits
+  complete groups: pipe3 = 3× little-endian `i16` ADC scaled to amperes, pipe4/5 = 2× `f32`.
+- History lives in a fixed-capacity `RingBuffer` (default 200k points/pipe). Every point carries a
+  monotonic `seq` and `t_us` on a shared clock. The UI consumes a bounded `Snapshot` (visible window
+  + latest values + totals + estimated rate) through a version counter, never the whole history.
+- The sampling switch only controls whether points are recorded; when off the decoder still drains
+  bytes to stay group-aligned, and heartbeats keep running. No `.bin` files, no 50ms poll timers.
+
 ```sh
 nsh run                      # this machine's backend; --target ios, android, web, macos, linux or windows
 nsh check                    # cargo check of the crate, then type checks App.test.tsx

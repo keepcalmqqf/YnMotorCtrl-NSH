@@ -3,7 +3,8 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 
-use crate::helpers::{channel_colors, sample_series, wave_extent, wave_stats};
+use crate::helpers::{channel_colors, protocol_summary, snapshot_series, wave_extent, wave_stats};
+use crate::sampling::{SamplingHandle, Snapshot};
 use crate::types::MonitorTab;
 use crate::widgets::{info_card, legend, reactive_color};
 
@@ -11,15 +12,28 @@ pub fn monitor_page(
     connected: Signal<bool>,
     sampling: Signal<bool>,
     window: Signal<u32>,
-    uvw: Signal<Vec<[f32; 3]>>,
-    id_iq: Signal<Vec<[f32; 2]>>,
-    vd_vq: Signal<Vec<[f32; 2]>>,
+    sampling_handle: SamplingHandle,
     uvw_gain: Signal<f32>,
     toggle_sampling: impl Fn() + Clone + 'static,
     dark: Memo<bool>,
 ) -> AnyElement {
     let tab = signal(MonitorTab::Uvw);
     let width = signal(0.0_f32);
+    // A version bump means fresh sampling data arrived; the UI reads the
+    // shared snapshot only then, at its own frame rate.
+    let version = signal(sampling_handle.version());
+    let snapshot: Signal<Snapshot> = signal(sampling_handle.snapshot());
+    set_interval(crate::types::UI_TICK, {
+        let version = version.clone();
+        let snapshot = snapshot.clone();
+        let sampling_handle = sampling_handle.clone();
+        move || {
+            if version.get() != sampling_handle.version() {
+                version.set(sampling_handle.version());
+                snapshot.set(sampling_handle.snapshot());
+            }
+        }
+    });
     let card = reactive_color(dark.clone(), |palette| palette.card);
     let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
@@ -194,10 +208,7 @@ pub fn monitor_page(
                             canvas({
                                 let tab = tab.clone();
                                 let width = width.clone();
-                                let uvw = uvw.clone();
-                                let id_iq = id_iq.clone();
-                                let vd_vq = vd_vq.clone();
-                                let window = window.clone();
+                                let snapshot = snapshot.clone();
                                 let sampling = sampling.clone();
                                 let connected = connected.clone();
                                 let grid = grid.clone();
@@ -229,12 +240,7 @@ pub fn monitor_page(
                                     if !connected.get() || !sampling.get() {
                                         return painter;
                                     }
-                                    let (samples3, samples2) = match active {
-                                        MonitorTab::Uvw => (uvw.get(), Vec::new()),
-                                        MonitorTab::IdIq => (Vec::new(), id_iq.get()),
-                                        MonitorTab::VdVq => (Vec::new(), vd_vq.get()),
-                                    };
-                                    let visible = window.get() as usize;
+                                    let snapshot = snapshot.get();
                                     let active_channels: Vec<usize> = colors
                                         .iter()
                                         .enumerate()
@@ -243,11 +249,7 @@ pub fn monitor_page(
                                         .collect();
                                     let series: Vec<Vec<f32>> = active_channels
                                         .iter()
-                                        .map(|index| {
-                                            sample_series(
-                                                active, *index, &samples3, &samples2, visible,
-                                            )
-                                        })
+                                        .map(|index| snapshot_series(active, *index, &snapshot))
                                         .collect();
                                     let refs: Vec<&[f32]> =
                                         series.iter().map(|values| values.as_slice()).collect();
@@ -297,11 +299,31 @@ pub fn monitor_page(
                         )
                         .child({
                             let tab = tab.clone();
+                            let snapshot = snapshot.clone();
+                            let muted = muted.clone();
+                            text(move || {
+                                let pipe = match tab.get() {
+                                    MonitorTab::Uvw => 0,
+                                    MonitorTab::IdIq => 1,
+                                    MonitorTab::VdVq => 2,
+                                };
+                                let values = snapshot.get().latest[pipe];
+                                let labels = tab.get().channels();
+                                let parts: Vec<String> = labels
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, label)| !label.is_empty())
+                                    .map(|(index, label)| format!("{} {:.3}", label, values[index]))
+                                    .collect();
+                                format!("当前值：{}", parts.join(" · "))
+                            })
+                            .text_sm()
+                            .text_color(move || rgb(muted.get()))
+                        })
+                        .child({
+                            let tab = tab.clone();
                             let channels = tab.get().channels();
-                            let uvw = uvw.clone();
-                            let id_iq = id_iq.clone();
-                            let vd_vq = vd_vq.clone();
-                            let window = window.clone();
+                            let snapshot = snapshot.clone();
                             view().flex_row().flex_wrap().gap_3().children(
                                 channel_colors(dark.get())
                                     .into_iter()
@@ -311,18 +333,8 @@ pub fn monitor_page(
                                         if label.is_empty() {
                                             return None;
                                         }
-                                        let (samples3, samples2) = match tab.get() {
-                                            MonitorTab::Uvw => (uvw.get(), Vec::new()),
-                                            MonitorTab::IdIq => (Vec::new(), id_iq.get()),
-                                            MonitorTab::VdVq => (Vec::new(), vd_vq.get()),
-                                        };
-                                        let series = sample_series(
-                                            tab.get(),
-                                            index,
-                                            &samples3,
-                                            &samples2,
-                                            window.get() as usize,
-                                        );
+                                        let series =
+                                            snapshot_series(tab.get(), index, &snapshot.get());
                                         let stats = wave_stats(&series);
                                         Some(legend(label, color, dark.clone(), stats))
                                     })
@@ -342,7 +354,28 @@ pub fn monitor_page(
                         ),
                         ("pipe4", "Id/Iq 电流，小端 float32 × 2".to_owned()),
                         ("pipe5", "Vd/Vq 电压，小端 float32 × 2".to_owned()),
-                    ],
+                        (
+                            "累计点数",
+                            format!(
+                                "UVW {} · Id/Iq {} · Vd/Vq {}",
+                                snapshot.get().uvw_total,
+                                snapshot.get().id_iq_total,
+                                snapshot.get().vd_vq_total
+                            ),
+                        ),
+                        (
+                            "估算采样率",
+                            format!(
+                                "UVW {:.0} Hz · Id/Iq {:.0} Hz · Vd/Vq {:.0} Hz",
+                                snapshot.get().uvw_rate_hz,
+                                snapshot.get().id_iq_rate_hz,
+                                snapshot.get().vd_vq_rate_hz
+                            ),
+                        ),
+                    ]
+                    .into_iter()
+                    .chain(protocol_summary())
+                    .collect(),
                     dark.clone(),
                 )),
         )
