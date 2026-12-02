@@ -3,7 +3,11 @@ use nsh_core::storage::Storage;
 use serde::{Deserialize, Serialize};
 
 const SETTINGS_KEY: &str = "ynmotorctrl.settings";
-pub const BAUD_RATES: [u32; 6] = [9600, 19200, 38400, 57600, 115200, 230400];
+/// Same selectable set as the Qt reference (`DeviceScanList.qml`).
+pub const BAUD_RATES: [u32; 20] = [
+    300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 38400, 56000, 57600, 115200, 128000, 230400,
+    256000, 460800, 921600, 1_000_000, 1_500_000, 2_000_000,
+];
 pub const SAMPLE_WINDOW_MIN: u32 = 200;
 pub const SAMPLE_WINDOW_MAX: u32 = 2000;
 pub const LOG_LIMIT: usize = 5000;

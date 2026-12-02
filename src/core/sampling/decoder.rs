@@ -115,8 +115,19 @@ impl PipeDecoder {
         self.tail.len()
     }
 
+    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.tail.clear();
+        self.ring.clear();
+    }
+
+    /// Restart: drops recorded points and resets the counters, matching Qt's
+    /// `startSampling()` (`clearSamples()` + fresh file). The `< group_size`
+    /// tail is deliberately kept: the firmware splits its continuous group
+    /// stream at arbitrary 58-byte frame boundaries, so the tail is what keeps
+    /// later groups byte-aligned. Dropping it here would misalign every group
+    /// after a sampling restart.
+    pub fn restart(&mut self) {
         self.ring.clear();
     }
 
@@ -343,6 +354,28 @@ mod tests {
         assert_eq!(decoder.tail_len(), 0);
         assert!(decoder.ring().is_empty());
         assert_eq!(decoder.ring().next_seq(), 0);
+    }
+
+    #[test]
+    fn restart_drops_history_but_keeps_group_alignment() {
+        let clock = Clock::new();
+        let mut decoder = PipeDecoder::new(GroupFormat::Uvw, 16, clock);
+        assert_eq!(decoder.push(&uvw_group(7, 8, 9)), 1);
+        assert_eq!(decoder.push(&uvw_group(1, 2, 3)[..4]), 0);
+        assert_eq!(decoder.ring().len(), 1);
+
+        decoder.restart();
+        assert!(decoder.ring().is_empty());
+        assert_eq!(decoder.tail_len(), 4, "alignment survives the restart");
+
+        // Completing the split group must yield the *same* group, not a
+        // misaligned mix of the old and new bytes.
+        let group = uvw_group(1, 2, 3);
+        assert_eq!(decoder.push(&group[4..]), 1);
+        let point = decoder.ring().latest().unwrap();
+        assert!((point.values[0] - uvw_adc_to_amps(1, UVW_SHUNT_GAIN)).abs() < 1e-9);
+        assert!((point.values[2] - uvw_adc_to_amps(3, UVW_SHUNT_GAIN)).abs() < 1e-9);
+        assert_eq!(point.seq, 0, "the restarted run starts its own sequence");
     }
 
     #[test]

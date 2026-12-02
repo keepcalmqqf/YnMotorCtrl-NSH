@@ -138,10 +138,20 @@ impl SamplingAggregator {
     }
 
     /// Drops all retained history and pending partial groups.
+    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.uvw.clear();
         self.id_iq.clear();
         self.vd_vq.clear();
+    }
+
+    /// Restart: drops retained history, matching Qt's `startSampling()`
+    /// (`clearSamples()`). Each decoder keeps its `< group_size` tail so the
+    /// continuous firmware stream stays byte-aligned across the restart.
+    pub fn restart(&mut self) {
+        self.uvw.restart();
+        self.id_iq.restart();
+        self.vd_vq.restart();
     }
 
     fn decoder_mut(&mut self, kind: SampleKind) -> &mut PipeDecoder {
@@ -155,7 +165,9 @@ impl SamplingAggregator {
 
 fn recent(decoder: &PipeDecoder, window: usize) -> Vec<SamplePoint> {
     let ring = decoder.ring();
-    let from = ring.next_seq().saturating_sub(window.min(ring.len()) as u64);
+    let from = ring
+        .next_seq()
+        .saturating_sub(window.min(ring.len()) as u64);
     ring.range(from, ring.next_seq())
         .into_iter()
         .copied()
@@ -205,7 +217,10 @@ impl SamplingHandle {
     pub fn new(capacity: usize, window: usize) -> Self {
         let enabled = Arc::new(AtomicBool::new(false));
         Self {
-            aggregator: Arc::new(Mutex::new(SamplingAggregator::new(capacity, enabled.clone()))),
+            aggregator: Arc::new(Mutex::new(SamplingAggregator::new(
+                capacity,
+                enabled.clone(),
+            ))),
             snapshot: Arc::new(Mutex::new(Snapshot::default())),
             enabled,
             window: Arc::new(Mutex::new(window)),
@@ -232,8 +247,14 @@ impl SamplingHandle {
         self.publish();
     }
 
+    #[allow(dead_code)]
     pub fn clear(&self) {
         self.aggregator.lock().unwrap().clear();
+        self.publish();
+    }
+
+    pub fn restart(&self) {
+        self.aggregator.lock().unwrap().restart();
         self.publish();
     }
 
@@ -323,12 +344,12 @@ mod tests {
         aggregator.push(SampleKind::IdIq, &[0u8; 8]);
         let snapshot = aggregator.snapshot(10);
         assert_eq!(snapshot.latest[1][0], 0.0);
-        assert!((snapshot.latest[0][0] - super::super::decoder::uvw_adc_to_amps(
-            1,
-            super::super::decoder::UVW_SHUNT_GAIN
-        ))
-        .abs()
-            < 1e-9);
+        assert!(
+            (snapshot.latest[0][0]
+                - super::super::decoder::uvw_adc_to_amps(1, super::super::decoder::UVW_SHUNT_GAIN))
+            .abs()
+                < 1e-9
+        );
         assert_eq!(snapshot.latest[2], [0.0; 3]);
     }
 
@@ -369,12 +390,15 @@ mod tests {
         assert_eq!(aggregator.push(SampleKind::Uvw, &bytes[7..]), 1);
         assert_eq!(aggregator.snapshot(10).uvw_total, 2);
         let points = aggregator.snapshot(10).uvw;
-        assert!((points[1].values[2] - super::super::decoder::uvw_adc_to_amps(
-            21,
-            super::super::decoder::UVW_SHUNT_GAIN
-        ))
-        .abs()
-            < 1e-9);
+        assert!(
+            (points[1].values[2]
+                - super::super::decoder::uvw_adc_to_amps(
+                    21,
+                    super::super::decoder::UVW_SHUNT_GAIN
+                ))
+            .abs()
+                < 1e-9
+        );
     }
 
     #[test]
@@ -386,6 +410,34 @@ mod tests {
         assert_eq!(snapshot.uvw_total, 0);
         assert!(snapshot.uvw.is_empty());
         assert!(snapshot.enabled);
+    }
+
+    #[test]
+    fn restart_resets_counts_but_keeps_the_stream_aligned() {
+        let mut aggregator = SamplingAggregator::new(16, enabled_flag(true));
+        let bytes = uvw_bytes(2);
+        aggregator.push(SampleKind::Uvw, &bytes[..4]);
+        aggregator.restart();
+        let snapshot = aggregator.snapshot(10);
+        assert_eq!(snapshot.uvw_total, 0);
+        assert!(snapshot.uvw.is_empty());
+        // The 4-byte tail from before the restart still completes the split
+        // group, so the first points after restarting are the correct groups.
+        assert_eq!(aggregator.push(SampleKind::Uvw, &bytes[4..]), 2);
+        let snapshot = aggregator.snapshot(10);
+        assert_eq!(snapshot.uvw_total, 2);
+        assert_eq!(snapshot.uvw.first().unwrap().seq, 0);
+        assert!(
+            (snapshot.uvw[0].values[0] - 0.0).abs() < 1e-9,
+            "the first group is the one split by the restart, not a shifted mix"
+        );
+        assert!(
+            (snapshot.uvw[1].values[0]
+                - super::super::decoder::uvw_adc_to_amps(1, super::super::decoder::UVW_SHUNT_GAIN))
+            .abs()
+                < 1e-9,
+            "the second group stays aligned after the restart"
+        );
     }
 
     #[test]
@@ -490,7 +542,10 @@ mod tests {
         assert_eq!(snapshot.uvw_total, 10, "9 groups + tail-completed group");
         assert_eq!(snapshot.id_iq_total, 3, "2 groups + tail-completed group");
         assert_eq!(snapshot.vd_vq_total, 0);
-        assert_eq!(snapshot.uvw.last().unwrap().values[0], 9.0 * 3.3 / 4096.0 / 0.12);
+        assert_eq!(
+            snapshot.uvw.last().unwrap().values[0],
+            9.0 * 3.3 / 4096.0 / 0.12
+        );
         assert_eq!(snapshot.id_iq.last().unwrap().values[1], -2.0);
     }
 }

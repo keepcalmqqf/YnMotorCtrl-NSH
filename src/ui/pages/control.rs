@@ -148,7 +148,7 @@ pub fn control_page(
                         .child(divider(dark.clone()))
                         .child(
                             text(format!(
-                                "启动/停止命令通过 TX 管道 0x{:02X} 下发；收到下位机应答后状态才会更新。",
+                                "启动/停止命令通过 TX 管道 0x{:02X}（需应答）下发；下位机以同管道空帧应答，收到应答后状态才会更新。",
                                 protocol::PIPE_COMMAND
                             ))
                             .text_sm()

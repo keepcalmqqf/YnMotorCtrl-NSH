@@ -8,9 +8,7 @@ pub mod decoder;
 pub mod ring;
 
 #[allow(unused_imports)]
-pub use aggregator::{
-    DEFAULT_CAPACITY, SampleKind, SamplingAggregator, SamplingHandle, Snapshot,
-};
+pub use aggregator::{DEFAULT_CAPACITY, SampleKind, SamplingAggregator, SamplingHandle, Snapshot};
 #[allow(unused_imports)]
 pub use decoder::{
     ADC_TO_CURRENT_NOMINAL, Clock, GroupFormat, PipeDecoder, SamplePoint, UVW_SHUNT_GAIN,

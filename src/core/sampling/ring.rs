@@ -201,6 +201,9 @@ mod tests {
             assert!(ring.len() <= 8);
             assert!(ring.buf.len() <= 8);
         }
-        assert_eq!(ring.iter().copied().collect::<Vec<_>>(), (992..1000).collect::<Vec<_>>());
+        assert_eq!(
+            ring.iter().copied().collect::<Vec<_>>(),
+            (992..1000).collect::<Vec<_>>()
+        );
     }
 }

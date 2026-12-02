@@ -8,6 +8,7 @@ use nsh_core::prelude::*;
 
 use crate::core::config;
 use crate::core::types::WaveStats;
+use crate::ui::icons::{IconName, icon};
 use crate::ui::theme;
 
 pub fn reactive_color(dark: Memo<bool>, select: fn(theme::Palette) -> u32) -> Memo<u32> {
@@ -26,24 +27,16 @@ pub fn card_surface(dark: Memo<bool>) -> View {
         .border_color(move || rgb(border.get()))
 }
 
-pub fn icon_tile(glyph: &'static str, dark: Memo<bool>) -> View {
+pub fn icon_tile(name: IconName, dark: Memo<bool>) -> View {
     let soft = reactive_color(dark.clone(), |palette| palette.accent_soft);
+    let glyph_color = reactive_color(dark.clone(), |palette| palette.accent_soft_text);
     view()
-        .size(px(42.0))
+        .size(px(48.0))
         .items_center()
         .justify_center()
         .rounded(px(12.0))
         .bg(move || rgb(soft.get()))
-        .child(
-            text_element(glyph, dark)
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-}
-
-fn text_element(glyph: &'static str, dark: Memo<bool>) -> Text {
-    let text_color = reactive_color(dark, |palette| palette.accent_soft_text);
-    text(glyph).text_color(move || rgb(text_color.get()))
+        .child(icon(name, 22.0).text_color(move || rgb(glyph_color.get())))
 }
 
 pub fn divider(dark: Memo<bool>) -> View {
@@ -94,7 +87,7 @@ pub fn baud_select(
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM),
                 )
-                .child(text("▾").text_sm().text_color(move || rgb(muted.get()))),
+                .child(icon(IconName::ChevronDown, 14.0).text_color(move || rgb(muted.get()))),
         )
         .popup_style(move |style: StyleRefinement| {
             style

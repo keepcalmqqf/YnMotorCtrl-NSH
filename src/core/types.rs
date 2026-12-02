@@ -31,16 +31,6 @@ impl Page {
             Self::Settings => "设置",
         }
     }
-
-    pub fn icon(self) -> &'static str {
-        match self {
-            Self::Device => "◉",
-            Self::Control => "⌁",
-            Self::Monitor => "∿",
-            Self::Log => "≡",
-            Self::Settings => "⚙",
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

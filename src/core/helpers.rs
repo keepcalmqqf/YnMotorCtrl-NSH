@@ -90,7 +90,10 @@ pub fn snapshot_series(tab: MonitorTab, index: usize, snapshot: &Snapshot) -> Ve
         MonitorTab::IdIq => &snapshot.id_iq,
         MonitorTab::VdVq => &snapshot.vd_vq,
     };
-    points.iter().map(|point: &SamplePoint| point.values[index] as f32).collect()
+    points
+        .iter()
+        .map(|point: &SamplePoint| point.values[index] as f32)
+        .collect()
 }
 
 pub fn wave_extent(series: &[&[f32]]) -> f32 {
@@ -124,6 +127,14 @@ pub fn protocol_summary() -> Vec<(&'static str, String)> {
         ),
         ("接收管道", PROTOCOL_PIPES.to_owned()),
         (
+            "控制管道",
+            format!(
+                "TX pipe{}（需应答，同管道空帧确认，{}ms 超时）",
+                protocol::PIPE_COMMAND,
+                protocol::COMMAND_TIMEOUT.as_millis()
+            ),
+        ),
+        (
             "采样架构",
             "协议解码即聚合 · 环形缓冲 · 无文件中转".to_owned(),
         ),
@@ -154,8 +165,14 @@ mod tests {
             t_us: 20,
             values: [4.0, 5.0, 6.0],
         });
-        assert_eq!(snapshot_series(MonitorTab::Uvw, 0, &snapshot), vec![1.0, 4.0]);
-        assert_eq!(snapshot_series(MonitorTab::VdVq, 1, &snapshot), Vec::<f32>::new());
+        assert_eq!(
+            snapshot_series(MonitorTab::Uvw, 0, &snapshot),
+            vec![1.0, 4.0]
+        );
+        assert_eq!(
+            snapshot_series(MonitorTab::VdVq, 1, &snapshot),
+            Vec::<f32>::new()
+        );
     }
 
     #[test]

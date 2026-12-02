@@ -23,6 +23,21 @@ no-file, event-driven Rust design:
   reassembles pipe0 log lines, and forwards pipe3/4/5 payloads **verbatim** as `PipeData`.
   It implements the firmware heartbeat contract: `0x10` request → automatic `0x11` reply,
   ≈500ms idle probe, ≈700ms offline, 50ms half-frame timeout, all driven by a 10ms tick.
+- Motor control uses the firmware's **pipe1** (`tx + need_ack` on the host). The firmware answers
+  with an **empty frame on the same pipe** (no status byte), and the firmware treats any inbound
+  frame on a `tx` pipe as the response. The command timeout is the firmware's
+  `PIPE_ACK_TIMEOUT_TICK` of 200ms. Commands above pipe `0x0F` are dropped by the firmware, so the
+  control pipe must stay a low-4-bit user pipe.
+  The reference project never sends a control frame (`ControlPage.qml` only logs to the console) and
+  its protocol notes leave pipe1 "预留", so the start/stop **payload** layout here
+  (`0x01 | rpm lo | rpm hi` / `0x00`) is this app's own convention: the pipe number, direction,
+  ack and timeout match the firmware, the payload does not come from the reference.
+- The frame parser is a byte-for-byte port of `rx_input_parse`: `rx_index` state, header CRC checked
+  on the fifth byte, tail checked before the payload, and a reset byte is consumed rather than
+  rescanned. A stray `0xAA` inside noise therefore costs the same bytes it costs the firmware.
+- Log lines pass control bytes through unchanged (ESC included) so the log view can render ANSI
+  SGR colors, and the link starts **offline** until the first valid frame, matching
+  `ynDataObject_isLink`.
 - `src/core/sampling/` does incremental decoding. A frame's payload can end mid-group (`MAX_PAYLOAD =
   58` is neither a multiple of 6 nor 8), so each pipe keeps a `< group_size` tail and only emits
   complete groups: pipe3 = 3× little-endian `i16` ADC scaled to amperes, pipe4/5 = 2× `f32`.
@@ -30,7 +45,14 @@ no-file, event-driven Rust design:
   monotonic `seq` and `t_us` on a shared clock. The UI consumes a bounded `Snapshot` (visible window
   + latest values + totals + estimated rate) through a version counter, never the whole history.
 - The sampling switch only controls whether points are recorded; when off the decoder still drains
-  bytes to stay group-aligned, and heartbeats keep running. No `.bin` files, no 50ms poll timers.
+  bytes to stay group-aligned, and heartbeats keep running. Restarting sampling clears the history
+  like Qt's `startSampling()`, but keeps the `< group_size` byte tail because the firmware splits
+  its continuous group stream at arbitrary 58-byte frame boundaries. No `.bin` files, no 50ms poll
+  timers.
+- Sampling is independent of the port, as in Qt: it can be armed before connecting, and
+  `disconnectPort()`/`close_connection` only closes the port — the switch, the recorded history and
+  the protocol state are left alone. Reconnecting the same port at the same live baud is a no-op,
+  and opening a port does not flush the OS buffers, both matching `AppRuntime::connectPort`.
 
 ```sh
 nsh run                      # this machine's backend; --target ios, android, web, macos, linux or windows

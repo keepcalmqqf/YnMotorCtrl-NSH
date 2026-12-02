@@ -46,10 +46,8 @@ pub fn App() -> impl IntoElement {
     let message = signal("等待连接串口设备".to_owned());
     let transport: Signal<Option<Arc<SerialTransportHandle>>> = signal(None);
     let protocol = Arc::new(Mutex::new(SerialProtocol::new()));
-    let sampling_handle = SamplingHandle::new(
-        sampling::DEFAULT_CAPACITY,
-        settings.sample_window as usize,
-    );
+    let sampling_handle =
+        SamplingHandle::new(sampling::DEFAULT_CAPACITY, settings.sample_window as usize);
     let dark = computed(move || theme_test::use_dark(nsh_core::element::dark(), theme_mode.get()));
     effect({
         let theme_mode = theme_mode.clone();
@@ -140,11 +138,9 @@ pub fn App() -> impl IntoElement {
     let close_connection = {
         let transport = transport.clone();
         let protocol = protocol.clone();
-        let sampling_handle = sampling_handle.clone();
         let connected = connected.clone();
         let link_online = link_online.clone();
         let connected_port = connected_port.clone();
-        let sampling = sampling.clone();
         let motor_running = motor_running.clone();
         let command_pending = command_pending.clone();
         let pending_running = pending_running.clone();
@@ -157,9 +153,8 @@ pub fn App() -> impl IntoElement {
             connected.set(false);
             link_online.set(false);
             connected_port.set(String::new());
-            sampling.set(false);
-            sampling_handle.set_enabled(false);
-            sampling_handle.clear();
+            // Qt's `disconnectPort()` only closes the port, so the sampling
+            // switch and its history survive a disconnect.
             motor_running.set(false);
             command_pending.set(false);
             pending_running.set(None);
@@ -200,6 +195,17 @@ pub fn App() -> impl IntoElement {
             );
             if port_path.is_empty() {
                 message.set("请先扫描串口设备".to_owned());
+                return;
+            }
+            // Qt's `connectPort()` returns early when the same port is already
+            // open at the same rate; do not reset the protocol stack then.
+            let already_open = connected.get()
+                && connected_port.get() == port_path
+                && transport
+                    .get()
+                    .is_some_and(|handle| handle.baud_rate() == Some(baud.get()));
+            if already_open {
+                message.set(format!("串口已连接：{port_path}"));
                 return;
             }
             close_connection();
@@ -260,20 +266,16 @@ pub fn App() -> impl IntoElement {
                                 protocol::ProtocolEvent::Outbound(bytes) => {
                                     let _ = responder.send(&bytes);
                                 }
-                                protocol::ProtocolEvent::CommandAck { accepted } => {
+                                protocol::ProtocolEvent::CommandAck => {
                                     if command_sink.get() {
                                         command_sink.set(false);
-                                        if accepted {
-                                            if let Some(target) = pending_sink.get() {
-                                                running_sink.set(target);
-                                                message_sink.set(if target {
-                                                    "下位机已确认启动".to_owned()
-                                                } else {
-                                                    "下位机已确认停止".to_owned()
-                                                });
-                                            }
-                                        } else {
-                                            message_sink.set("下位机拒绝执行控制命令".to_owned());
+                                        if let Some(target) = pending_sink.get() {
+                                            running_sink.set(target);
+                                            message_sink.set(if target {
+                                                "下位机已确认启动".to_owned()
+                                            } else {
+                                                "下位机已确认停止".to_owned()
+                                            });
                                         }
                                         pending_sink.set(None);
                                     }
@@ -294,10 +296,12 @@ pub fn App() -> impl IntoElement {
                         }
                     });
                     connected.set(true);
-                    link_online.set(true);
+                    // Link starts offline until the first valid frame arrives
+                    // (firmware `ynDataObject_isLink` semantics).
+                    link_online.set(false);
                     connected_port.set(port_path.clone());
                     scanning.set(false);
-                    message.set(format!("设备已连接：{}", port_path));
+                    message.set(format!("串口已打开：{}，等待下位机响应", port_path));
                     logs.update(|items| {
                         items.push(format!(
                             "{} 串口链路建立：{port_path} · {} · {} · {}",
@@ -433,20 +437,23 @@ pub fn App() -> impl IntoElement {
     };
 
     let toggle_sampling = {
-        let connected = connected.clone();
         let sampling = sampling.clone();
         let message = message.clone();
         let sampling_handle = sampling_handle.clone();
         move || {
-            if !connected.get() {
-                message.set("请先连接设备".to_owned());
-                return;
-            }
+            // Qt's `toggleSampling()` is independent of the port: sampling can
+            // be armed before connecting and keeps running after a disconnect.
             if sampling.get() {
                 sampling.set(false);
                 sampling_handle.set_enabled(false);
                 message.set("采样已停止".to_owned());
             } else {
+                // Qt's startSampling() truncates its files and clears every
+                // series; mirror that so a restart begins with empty history.
+                // The decoder keeps its < group_size tail, because the stream
+                // is split at arbitrary frame boundaries and that tail is what
+                // keeps later groups byte-aligned.
+                sampling_handle.restart();
                 sampling.set(true);
                 sampling_handle.set_enabled(true);
                 message.set(format!("采样中：{PROTOCOL_PIPES}"));
@@ -472,6 +479,23 @@ pub fn App() -> impl IntoElement {
                 log_timestamp.clone(),
                 log_font_scale.clone(),
             );
+        }
+    };
+
+    let apply_baud = {
+        let baud = baud.clone();
+        let transport = transport.clone();
+        let message = message.clone();
+        move |rate: u32| {
+            baud.set(rate);
+            // Qt applies the new rate to a live QSerialPort via setBaudRate;
+            // with no port open it only stores the value for the next open.
+            if let Some(handle) = transport.get() {
+                match handle.set_baud(rate) {
+                    Ok(()) => message.set(format!("波特率已更新为 {rate} bps")),
+                    Err(error) => message.set(format!("波特率更新失败：{error}")),
+                }
+            }
         }
     };
 
@@ -579,6 +603,7 @@ pub fn App() -> impl IntoElement {
                                 let log_timestamp = log_timestamp.clone();
                                 let log_font_scale = log_font_scale.clone();
                                 let persist_display = persist_display.clone();
+                                let apply_baud = apply_baud.clone();
                                 let toggle_logs = toggle_logs.clone();
                                 let clear_logs = clear_logs.clone();
                                 let theme_mode = theme_mode.clone();
@@ -596,6 +621,7 @@ pub fn App() -> impl IntoElement {
                                         disconnect.clone(),
                                         scan.clone(),
                                         persist_display.clone(),
+                                        apply_baud.clone(),
                                     )
                                     .into_element(),
                                     Page::Control => control_page(
@@ -637,7 +663,7 @@ pub fn App() -> impl IntoElement {
                                         uvw_gain.clone(),
                                         log_timestamp.clone(),
                                         log_font_scale.clone(),
-                                        connected.clone(),
+                                        apply_baud.clone(),
                                         toggle_sampling.clone(),
                                     )
                                     .into_element(),

@@ -157,6 +157,23 @@ impl SerialTransportHandle {
             .map_err(|error| error.to_string())
     }
 
+    /// Applies a new baud rate to an already-open port, matching Qt's
+    /// `setBaudRate` on a live `QSerialPort`. The reader keeps the same handle.
+    pub fn set_baud(&self, baud: u32) -> Result<(), String> {
+        let mut guard = self.write.lock().unwrap();
+        let Some(port) = guard.as_mut() else {
+            return Err("串口未打开".to_owned());
+        };
+        port.set_baud_rate(baud)
+            .map_err(|error| format!("设置波特率 {baud} 失败：{error}"))
+    }
+
+    /// The rate the OS actually applied, used to mirror Qt's
+    /// `connectPort()` early return (same port *and* same live baud rate).
+    pub fn baud_rate(&self) -> Option<u32> {
+        self.write.lock().unwrap().as_ref().and_then(|port| port.baud_rate().ok())
+    }
+
     #[cfg(unix)]
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
@@ -256,8 +273,8 @@ pub fn open(path: &str, baud: u32) -> Result<SerialTransportHandle, String> {
         .timeout(READ_TIMEOUT)
         .open_native()
         .map_err(|error| format!("{path}：{error}"))?;
-    port.clear(serialport::ClearBuffer::All)
-        .map_err(|error| format!("清空 {path} 缓冲区失败：{error}"))?;
+    // Qt's `connectPort()` opens the port without clearing its buffers, so
+    // bytes already queued by the device stay in the stream.
     let read_port = port
         .try_clone_native()
         .map_err(|error| format!("克隆 {path} 读句柄失败：{error}"))?;
@@ -283,8 +300,6 @@ pub fn open(path: &str, baud: u32) -> Result<SerialTransportHandle, String> {
         .timeout(READ_TIMEOUT)
         .open()
         .map_err(|error| format!("{path}：{error}"))?;
-    port.clear(serialport::ClearBuffer::All)
-        .map_err(|error| format!("清空 {path} 缓冲区失败：{error}"))?;
     Ok(SerialTransportHandle {
         write: Arc::new(Mutex::new(Some(port))),
         closed: Arc::new(AtomicBool::new(false)),

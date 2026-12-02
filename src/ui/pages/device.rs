@@ -4,6 +4,7 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::core::transport::{self, SerialDevice};
+use crate::ui::icons::IconName;
 use crate::ui::widgets::{baud_select, icon_tile, reactive_color};
 
 pub fn device_page(
@@ -18,6 +19,7 @@ pub fn device_page(
     disconnect: impl Fn() + Clone + 'static,
     scan: impl Fn() + Clone + 'static,
     persist_display: impl Fn() + Clone + 'static,
+    apply_baud: impl Fn(u32) + Clone + 'static,
 ) -> AnyElement {
     let card = reactive_color(dark.clone(), |palette| palette.card);
     let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
@@ -74,10 +76,10 @@ pub fn device_page(
                                     muted.clone(),
                                     accent.clone(),
                                     {
-                                        let baud = baud.clone();
                                         let persist_display = persist_display.clone();
+                                        let apply_baud = apply_baud.clone();
                                         move |rate| {
-                                            baud.set(rate);
+                                            apply_baud(rate);
                                             persist_display();
                                         }
                                     },
@@ -124,7 +126,7 @@ pub fn device_page(
                                 .bg(move || rgb(card.get()))
                                 .border_1()
                                 .border_color(move || rgb(card_border.get()))
-                                .child(icon_tile("◉", dark.clone()))
+                                .child(icon_tile(IconName::Device, dark.clone()))
                                 .child(
                                     text("尚未发现串口设备")
                                         .text_lg()
@@ -257,7 +259,7 @@ fn device_card(
                 .flex_1()
                 .child(
                     view()
-                        .size(px(42.0))
+                        .size(px(48.0))
                         .items_center()
                         .justify_center()
                         .rounded(px(12.0))
@@ -267,7 +269,7 @@ fn device_card(
                         })
                         .child(
                             text(kind)
-                                .text_sm()
+                                .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || rgb(accent.get())),
                         ),

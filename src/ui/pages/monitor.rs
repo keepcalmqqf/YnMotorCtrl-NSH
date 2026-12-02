@@ -187,7 +187,7 @@ pub fn monitor_page(
                                         .items_center()
                                         .gap_2()
                                         .child(view().size(px(7.0)).rounded_full().bg(move || {
-                                            if connected.get() && sampling.get() {
+                                            if sampling.get() {
                                                 rgb(success.get())
                                             } else {
                                                 rgb(subtle.get())
@@ -195,10 +195,12 @@ pub fn monitor_page(
                                         }))
                                         .child(
                                             text(move || {
-                                                if connected.get() && sampling.get() {
+                                                if !sampling.get() {
+                                                    "等待采样".to_owned()
+                                                } else if connected.get() {
                                                     format!("采样中 · {} 点窗口", window.get())
                                                 } else {
-                                                    "等待采样".to_owned()
+                                                    "采样已开启，等待设备连接".to_owned()
                                                 }
                                             })
                                             .text_sm()
@@ -212,7 +214,6 @@ pub fn monitor_page(
                                 let width = width.clone();
                                 let snapshot = snapshot.clone();
                                 let sampling = sampling.clone();
-                                let connected = connected.clone();
                                 let grid = grid.clone();
                                 let dark = dark.clone();
                                 move || {
@@ -239,7 +240,10 @@ pub fn monitor_page(
                                             .line_to(x, 220.0)
                                             .stroke();
                                     }
-                                    if !connected.get() || !sampling.get() {
+                                    // Sampling is independent of the port (Qt
+                                    // keeps it across disconnects); the switch
+                                    // alone decides whether to draw.
+                                    if !sampling.get() {
                                         return painter;
                                     }
                                     let snapshot = snapshot.get();

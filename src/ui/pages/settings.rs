@@ -6,6 +6,7 @@ use nsh_core::prelude::*;
 use crate::core::config;
 use crate::core::helpers::save_all;
 use crate::core::protocol;
+use crate::ui::icons::IconName;
 use crate::ui::theme_test;
 use crate::ui::widgets::{card_surface, icon_tile, info_card, reactive_color, value_slider};
 
@@ -17,7 +18,7 @@ pub fn settings_page(
     uvw_gain: Signal<f32>,
     log_timestamp: Signal<bool>,
     log_font_scale: Signal<f32>,
-    connected: Signal<bool>,
+    apply_baud: impl Fn(u32) + Clone + 'static,
     toggle_sampling: impl Fn() + Clone + 'static,
 ) -> AnyElement {
     let dark = computed(move || theme_test::use_dark(nsh_core::element::dark(), theme_mode.get()));
@@ -79,7 +80,7 @@ pub fn settings_page(
                                 .flex_row()
                                 .items_center()
                                 .gap_3()
-                                .child(icon_tile("◐", dark.clone()))
+                                .child(icon_tile(IconName::Theme, dark.clone()))
                                 .child(
                                     view()
                                         .child(text("界面主题").font_weight(FontWeight::SEMIBOLD))
@@ -297,15 +298,9 @@ pub fn settings_page(
                             view()
                                 .child(text("采样开关").font_weight(FontWeight::SEMIBOLD))
                                 .child(
-                                    text(move || {
-                                        if connected.get() {
-                                            "设备已连接"
-                                        } else {
-                                            "请先连接设备"
-                                        }
-                                    })
-                                    .text_sm()
-                                    .text_color(move || rgb(muted.get())),
+                                    text("与串口连接相互独立：可先开启，连接后自动记录")
+                                        .text_sm()
+                                        .text_color(move || rgb(muted.get())),
                                 ),
                         )
                         .child(
@@ -348,6 +343,7 @@ pub fn settings_page(
                             config::BAUD_RATES.into_iter().map({
                                 let baud = baud.clone();
                                 let save_settings = save_settings.clone();
+                                let apply_baud = apply_baud.clone();
                                 let accent = accent.clone();
                                 let on_accent = on_accent.clone();
                                 let secondary_button = secondary_button.clone();
@@ -355,13 +351,14 @@ pub fn settings_page(
                                 move |rate| {
                                     let baud = baud.clone();
                                     let save_settings = save_settings.clone();
+                                    let apply_baud = apply_baud.clone();
                                     let accent = accent.clone();
                                     let on_accent = on_accent.clone();
                                     let secondary_button = secondary_button.clone();
                                     let secondary_button_text = secondary_button_text.clone();
                                     button()
                                         .on_press(move || {
-                                            baud.set(rate);
+                                            apply_baud(rate);
                                             save_settings();
                                         })
                                         .px_3()

@@ -4,7 +4,18 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::core::types::{PAGES, Page};
+use crate::ui::icons::{IconName, icon};
 use crate::ui::widgets::{divider, reactive_color, small_badge};
+
+fn page_icon(page: Page) -> IconName {
+    match page {
+        Page::Device => IconName::Device,
+        Page::Control => IconName::Control,
+        Page::Monitor => IconName::Monitor,
+        Page::Log => IconName::Log,
+        Page::Settings => IconName::Settings,
+    }
+}
 
 pub fn sidebar(
     page: Signal<Page>,
@@ -37,16 +48,13 @@ pub fn sidebar(
                 .mb_6()
                 .child(
                     view()
-                        .size(px(40.0))
+                        .size(px(44.0))
                         .items_center()
                         .justify_center()
                         .rounded(px(12.0))
                         .bg(move || rgb(accent.get()))
                         .child(
-                            text("M")
-                                .text_lg()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(move || rgb(on_accent.get())),
+                            icon(IconName::Motor, 22.0).text_color(move || rgb(on_accent.get())),
                         ),
                 )
                 .child(
@@ -103,7 +111,7 @@ pub fn sidebar(
                                 }
                             })
                             .active(|style| style.opacity(0.75))
-                            .child(text(item.icon()).text_base().text_color(move || {
+                            .child(icon(page_icon(item), 16.0).text_color(move || {
                                 if page.get() == item {
                                     rgb(on_accent.get())
                                 } else {
