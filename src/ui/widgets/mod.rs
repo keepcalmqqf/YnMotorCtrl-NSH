@@ -2,7 +2,7 @@
 
 pub mod log_view;
 
-use nsh_base::{SelectItem, button};
+use nsh_base::{SelectItem, button, tab, tabs};
 use nsh_core::element::{StyleRefinement, Styled};
 use nsh_core::prelude::*;
 
@@ -42,6 +42,80 @@ pub fn icon_tile(name: IconName, dark: Memo<bool>) -> View {
 pub fn divider(dark: Memo<bool>) -> View {
     let border = reactive_color(dark, |palette| palette.card_border);
     view().h(px(1.0)).w_full().bg(move || rgb(border.get()))
+}
+
+/// A compact, app-owned segmented control built on `nsh/base` tabs.
+pub fn segmented_tabs<T>(
+    items: [(&'static str, T); 3],
+    selected: Signal<T>,
+    dark: Memo<bool>,
+) -> impl IntoElement
+where
+    T: Copy + PartialEq + 'static,
+{
+    let track = reactive_color(dark.clone(), |palette| palette.secondary_button);
+    let indicator = reactive_color(dark.clone(), |palette| palette.card);
+    let border = reactive_color(dark.clone(), |palette| palette.card_border);
+    let hover = reactive_color(dark.clone(), |palette| palette.secondary_button_hover);
+    let foreground = reactive_color(dark, |palette| palette.foreground);
+    tabs()
+        .accessibility_label("波形类型")
+        .orientation(Some(nsh_core::geometry::Axis::Horizontal))
+        .flex_row()
+        .w_full()
+        .p_1()
+        .rounded(px(10.0))
+        .bg(move || rgb(track.get()))
+        .border_1()
+        .border_color(move || rgb(border.get()))
+        .indicator_style(move |style: StyleRefinement| {
+            style
+                .top(px(4.0))
+                .bottom(px(4.0))
+                .rounded(px(7.0))
+                .bg(move || rgb(indicator.get()))
+        })
+        .children(items.into_iter().map({
+            let selected = selected.clone();
+            let hover = hover.clone();
+            let foreground = foreground.clone();
+            move |item| {
+                let (label, value) = item;
+                let chosen = move || selected.get() == value;
+                let on_press = {
+                    let selected = selected.clone();
+                    move || selected.set(value)
+                };
+                let hover = hover.clone();
+                let foreground = foreground.clone();
+                tab()
+                    .selected(chosen)
+                    .on_press(move |_: &()| on_press())
+                    .flex_1()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .px_4()
+                    .py_2()
+                    .rounded(px(7.0))
+                    .transition_colors()
+                    .duration(150.0)
+                    .hover({
+                        let hover = hover.clone();
+                        move |style: StyleRefinement| {
+                            style.bg(move || rgb(hover.get()))
+                        }
+                    })
+                    .active(|style: StyleRefinement| style.opacity(0.7))
+                    .focus_visible(|style: StyleRefinement| style.opacity(0.85))
+                    .child(
+                        text(label)
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || rgb(foreground.get())),
+                    )
+            }
+        }))
 }
 
 pub fn baud_select(

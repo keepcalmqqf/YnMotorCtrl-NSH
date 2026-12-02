@@ -8,7 +8,7 @@ use crate::core::helpers::{
 };
 use crate::core::sampling::{SamplingHandle, Snapshot};
 use crate::core::types::MonitorTab;
-use crate::ui::widgets::{info_card, legend, reactive_color};
+use crate::ui::widgets::{info_card, legend, reactive_color, segmented_tabs};
 
 pub fn monitor_page(
     connected: Signal<bool>,
@@ -18,8 +18,8 @@ pub fn monitor_page(
     uvw_gain: Signal<f32>,
     toggle_sampling: impl Fn() + Clone + 'static,
     dark: Memo<bool>,
+    tab: Signal<MonitorTab>,
 ) -> AnyElement {
-    let tab = signal(MonitorTab::Uvw);
     let width = signal(0.0_f32);
     // A version bump means fresh sampling data arrived; the UI reads the
     // shared snapshot only then, at its own frame rate.
@@ -42,8 +42,6 @@ pub fn monitor_page(
     let subtle = reactive_color(dark.clone(), |palette| palette.subtle);
     let accent = reactive_color(dark.clone(), |palette| palette.accent);
     let on_accent = reactive_color(dark.clone(), |palette| palette.on_accent);
-    let accent_soft = reactive_color(dark.clone(), |palette| palette.accent_soft);
-    let accent_soft_text = reactive_color(dark.clone(), |palette| palette.accent_soft_text);
     let success = reactive_color(dark.clone(), |palette| palette.success);
     let secondary_button = reactive_color(dark.clone(), |palette| palette.secondary_button);
     let secondary_button_text =
@@ -65,11 +63,6 @@ pub fn monitor_page(
                         .child(
                             view()
                                 .child(text("实时波形").text_xl().font_weight(FontWeight::BOLD))
-                                .child(
-                                    text("UVW 电流 / Id-Iq / Vd-Vq")
-                                        .text_sm()
-                                        .text_color(move || rgb(muted.get())),
-                                ),
                         )
                         .child(
                             button()
@@ -106,53 +99,15 @@ pub fn monitor_page(
                         ),
                 )
                 .child(
-                    view()
-                        .flex_row()
-                        .gap_1()
-                        .p_1()
-                        .rounded(px(11.0))
-                        .bg(move || rgb(secondary_button.get()))
-                        .children(
-                            [MonitorTab::Uvw, MonitorTab::IdIq, MonitorTab::VdVq]
-                                .into_iter()
-                                .map({
-                                    let tab = tab.clone();
-                                    let accent_soft = accent_soft.clone();
-                                    let accent_soft_text = accent_soft_text.clone();
-                                    let muted = muted.clone();
-                                    move |item| {
-                                        let tab = tab.clone();
-                                        let accent_soft = accent_soft.clone();
-                                        let accent_soft_text = accent_soft_text.clone();
-                                        let muted = muted.clone();
-                                        button()
-                                            .on_press(move || tab.set(item))
-                                            .px_4()
-                                            .py_2()
-                                            .rounded(px(8.0))
-                                            .bg(move || {
-                                                if tab.get() == item {
-                                                    rgb(accent_soft.get())
-                                                } else {
-                                                    rgba(0x00000000)
-                                                }
-                                            })
-                                            .active(|style| style.opacity(0.75))
-                                            .child(
-                                                text(item.label())
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(move || {
-                                                        if tab.get() == item {
-                                                            rgb(accent_soft_text.get())
-                                                        } else {
-                                                            rgb(muted.get())
-                                                        }
-                                                    }),
-                                            )
-                                    }
-                                }),
-                        ),
+                    segmented_tabs(
+                        [
+                            (MonitorTab::Uvw.label(), MonitorTab::Uvw),
+                            (MonitorTab::IdIq.label(), MonitorTab::IdIq),
+                            (MonitorTab::VdVq.label(), MonitorTab::VdVq),
+                        ],
+                        tab.clone(),
+                        dark.clone(),
+                    ),
                 )
                 .child(
                     view()

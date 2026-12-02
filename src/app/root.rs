@@ -25,6 +25,7 @@ use crate::ui::theme_test;
 pub fn App() -> impl IntoElement {
     let settings = config::AppSettings::load();
     let page = signal(Page::Device);
+    let monitor_tab = signal(crate::core::types::MonitorTab::Uvw);
     let connected = signal(false);
     let link_online = signal(false);
     let connected_port = signal(String::new());
@@ -642,6 +643,7 @@ pub fn App() -> impl IntoElement {
                                         uvw_gain.clone(),
                                         toggle_sampling.clone(),
                                         dark.clone(),
+                                        monitor_tab.clone(),
                                     )
                                     .into_element(),
                                     Page::Log => log_page(
