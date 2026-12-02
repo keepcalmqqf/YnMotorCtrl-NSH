@@ -3,8 +3,8 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 
-use crate::transport::{self, SerialDevice};
-use crate::widgets::{baud_select, icon_tile, reactive_color};
+use crate::core::transport::{self, SerialDevice};
+use crate::ui::widgets::{baud_select, icon_tile, reactive_color};
 
 pub fn device_page(
     connected: Signal<bool>,

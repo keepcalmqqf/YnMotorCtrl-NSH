@@ -3,10 +3,12 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 
-use crate::helpers::{channel_colors, protocol_summary, snapshot_series, wave_extent, wave_stats};
-use crate::sampling::{SamplingHandle, Snapshot};
-use crate::types::MonitorTab;
-use crate::widgets::{info_card, legend, reactive_color};
+use crate::core::helpers::{
+    channel_colors, protocol_summary, snapshot_series, wave_extent, wave_stats,
+};
+use crate::core::sampling::{SamplingHandle, Snapshot};
+use crate::core::types::MonitorTab;
+use crate::ui::widgets::{info_card, legend, reactive_color};
 
 pub fn monitor_page(
     connected: Signal<bool>,
@@ -23,7 +25,7 @@ pub fn monitor_page(
     // shared snapshot only then, at its own frame rate.
     let version = signal(sampling_handle.version());
     let snapshot: Signal<Snapshot> = signal(sampling_handle.snapshot());
-    set_interval(crate::types::UI_TICK, {
+    set_interval(crate::core::types::UI_TICK, {
         let version = version.clone();
         let snapshot = snapshot.clone();
         let sampling_handle = sampling_handle.clone();

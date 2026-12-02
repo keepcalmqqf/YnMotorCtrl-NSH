@@ -6,19 +6,19 @@ use nsh_core::desktop::{WindowAttributes, WindowKind};
 use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
 
-use crate::config;
-use crate::helpers::{clock_text, save_all, trim};
-use crate::pages::{
+use crate::app::shell::{sidebar, top_bar};
+use crate::core::config;
+use crate::core::helpers::{clock_text, save_all, trim};
+use crate::core::protocol::{self, LinkState, MotorCommand, SerialProtocol};
+use crate::core::sampling::{self, SampleKind, SamplingHandle};
+use crate::core::transport::{self, SerialDevice, SerialTransportHandle};
+use crate::core::types::{PROTOCOL_PIPES, PROTOCOL_TICK, Page, SCAN_FEEDBACK_DELAY};
+use crate::ui::pages::{
     control::control_page, device::device_page, log::log_page, monitor::monitor_page,
     settings::settings_page,
 };
-use crate::protocol::{self, LinkState, MotorCommand, SerialProtocol};
-use crate::sampling::{self, SampleKind, SamplingHandle};
-use crate::shell::{sidebar, top_bar};
-use crate::theme;
-use crate::theme_test;
-use crate::transport::{self, SerialDevice, SerialTransportHandle};
-use crate::types::{PROTOCOL_PIPES, PROTOCOL_TICK, Page, SCAN_FEEDBACK_DELAY};
+use crate::ui::theme;
+use crate::ui::theme_test;
 
 #[component]
 /// The app's root view: the motor control and monitoring UI.

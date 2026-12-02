@@ -1,4 +1,4 @@
-use crate::sampling;
+use crate::core::sampling;
 use nsh_core::storage::Storage;
 use serde::{Deserialize, Serialize};
 

@@ -3,9 +3,9 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 
-use crate::config;
-use crate::protocol;
-use crate::widgets::{divider, reactive_color, status_card, value_slider};
+use crate::core::config;
+use crate::core::protocol;
+use crate::ui::widgets::{divider, reactive_color, status_card, value_slider};
 
 pub fn control_page(
     connected: Signal<bool>,

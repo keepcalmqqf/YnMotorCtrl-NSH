@@ -2,9 +2,8 @@
 
 use nsh_core::prelude::*;
 
-use crate::config;
-use crate::log_view;
-use crate::widgets::{reactive_color, small_action};
+use crate::core::config;
+use crate::ui::widgets::{log_view, reactive_color, small_action};
 
 pub fn log_page(
     logs: Signal<Vec<String>>,

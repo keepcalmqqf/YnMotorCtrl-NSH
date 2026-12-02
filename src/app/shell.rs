@@ -3,8 +3,8 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 
-use crate::types::{PAGES, Page};
-use crate::widgets::{divider, reactive_color, small_badge};
+use crate::core::types::{PAGES, Page};
+use crate::ui::widgets::{divider, reactive_color, small_badge};
 
 pub fn sidebar(
     page: Signal<Page>,

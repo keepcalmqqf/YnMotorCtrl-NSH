@@ -269,7 +269,7 @@ impl SamplingHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{PIPE_ID_IQ, PIPE_UVW, ProtocolEvent, SerialProtocol, crc8};
+    use crate::core::protocol::{PIPE_ID_IQ, PIPE_UVW, ProtocolEvent, SerialProtocol, crc8};
 
     fn enabled_flag(value: bool) -> Arc<AtomicBool> {
         Arc::new(AtomicBool::new(value))

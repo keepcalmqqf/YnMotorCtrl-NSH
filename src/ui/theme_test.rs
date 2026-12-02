@@ -1,4 +1,4 @@
-use crate::config::ThemeMode;
+use crate::core::config::ThemeMode;
 
 pub fn use_dark(system_dark: bool, mode: ThemeMode) -> bool {
     match mode {

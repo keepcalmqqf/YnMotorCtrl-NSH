@@ -1,19 +1,29 @@
 # YnMotorCtrl-NSH
 
-An app written in Rust: `src/lib.rs` is the crate root (`#[native_module]`), `src/root.rs` holds the root
-component and its state, `src/pages/` holds the five pages, and `nsh.json` names the root component
-(`"root": "App"`).
+An app written in Rust: `src/lib.rs` is the crate root (`#[native_module]`), and `nsh.json` names the
+root component (`"root": "App"`). The source is split into three layers under `src/`:
+
+```text
+src/
+├── lib.rs, main.rs      # crate root and the native desktop entry
+├── app/                 # root component state/actions, window shell
+├── core/                # config, protocol, transport, sampling, shared types
+└── ui/                  # pages, themed widgets, theme helpers
+```
+
+`app/` orchestrates; `core/` holds the domain logic and never depends on the UI; `ui/` renders.
+See `docs/qt2nsh.md` for the C++/Qt reference project this port came from.
 
 ## Sampling architecture
 
 The sampling pipeline follows `开发记录/采样逻辑.md` from the C++/Qt reference project, ported to a
 no-file, event-driven Rust design:
 
-- `src/protocol.rs` validates `0xAA … 0x55` frames (CRC8 poly `0x07`, `"123456789" → 0xF4`),
+- `src/core/protocol.rs` validates `0xAA … 0x55` frames (CRC8 poly `0x07`, `"123456789" → 0xF4`),
   reassembles pipe0 log lines, and forwards pipe3/4/5 payloads **verbatim** as `PipeData`.
   It implements the firmware heartbeat contract: `0x10` request → automatic `0x11` reply,
   ≈500ms idle probe, ≈700ms offline, 50ms half-frame timeout, all driven by a 10ms tick.
-- `src/sampling/` does incremental decoding. A frame's payload can end mid-group (`MAX_PAYLOAD =
+- `src/core/sampling/` does incremental decoding. A frame's payload can end mid-group (`MAX_PAYLOAD =
   58` is neither a multiple of 6 nor 8), so each pipe keeps a `< group_size` tail and only emits
   complete groups: pipe3 = 3× little-endian `i16` ADC scaled to amperes, pipe4/5 = 2× `f32`.
 - History lives in a fixed-capacity `RingBuffer` (default 200k points/pipe). Every point carries a

@@ -3,11 +3,11 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 
-use crate::config;
-use crate::helpers::save_all;
-use crate::protocol;
-use crate::theme_test;
-use crate::widgets::{card_surface, icon_tile, info_card, reactive_color, value_slider};
+use crate::core::config;
+use crate::core::helpers::save_all;
+use crate::core::protocol;
+use crate::ui::theme_test;
+use crate::ui::widgets::{card_surface, icon_tile, info_card, reactive_color, value_slider};
 
 pub fn settings_page(
     theme_mode: Signal<config::ThemeMode>,

@@ -4,10 +4,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use nsh_core::prelude::*;
 
-use crate::config;
-use crate::protocol;
-use crate::sampling::{SamplePoint, Snapshot};
-use crate::types::{CHANNEL_COLORS, CHANNEL_COLORS_DARK, MonitorTab, PROTOCOL_PIPES, WaveStats};
+use crate::core::config;
+use crate::core::protocol;
+use crate::core::sampling::{SamplePoint, Snapshot};
+use crate::core::types::{
+    CHANNEL_COLORS, CHANNEL_COLORS_DARK, MonitorTab, PROTOCOL_PIPES, WaveStats,
+};
 
 pub fn channel_colors(dark: bool) -> [u32; 3] {
     if dark {

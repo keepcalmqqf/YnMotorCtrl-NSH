@@ -1,12 +1,14 @@
 //! Reusable themed UI primitives shared by the pages.
 
+pub mod log_view;
+
 use nsh_base::{SelectItem, button};
 use nsh_core::element::{StyleRefinement, Styled};
 use nsh_core::prelude::*;
 
-use crate::config;
-use crate::theme;
-use crate::types::WaveStats;
+use crate::core::config;
+use crate::core::types::WaveStats;
+use crate::ui::theme;
 
 pub fn reactive_color(dark: Memo<bool>, select: fn(theme::Palette) -> u32) -> Memo<u32> {
     let dark = dark.clone();
