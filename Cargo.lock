@@ -2315,6 +2315,7 @@ name = "nsh-app-ynmotorctrl-nsh"
 version = "0.1.0"
 dependencies = [
  "env_logger",
+ "libc",
  "nsh-base",
  "nsh-core",
  "nsh-platform-linux",

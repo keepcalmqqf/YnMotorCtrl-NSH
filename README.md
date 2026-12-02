@@ -1,6 +1,8 @@
 # YnMotorCtrl-NSH
 
-An app written in Rust: its UI is `src/lib.rs`, and `nsh.json` names the root component (`"root": "App"`).
+An app written in Rust: `src/lib.rs` is the crate root (`#[native_module]`), `src/root.rs` holds the root
+component and its state, `src/pages/` holds the five pages, and `nsh.json` names the root component
+(`"root": "App"`).
 
 ```sh
 nsh run                      # this machine's backend; --target ios, android, web, macos, linux or windows
