@@ -46,3 +46,11 @@ test("pauses and clears logs", async () => {
   await app.press("text:清空");
   expect(app.texts()).toContain("日志已清空");
 });
+
+test("changes the baud rate from the settings dropdown", async () => {
+  const app = await openDesktopApp();
+  await app.press("text:设置");
+  await app.press("role:combobox[波特率]");
+  await app.press("role:option[9600 bps]");
+  expect(app.texts()).toContain("9600 bps");
+});

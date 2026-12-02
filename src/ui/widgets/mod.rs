@@ -142,6 +142,7 @@ pub fn baud_select(
     nsh_base::select()
         .items(items)
         .value(value)
+        .cover(false)
         .accessibility_label("波特率")
         .trigger(
             view()
@@ -171,6 +172,7 @@ pub fn baud_select(
                 .rounded(px(12.0))
                 .p_1()
         })
+        .list_style(|style: StyleRefinement| style.max_h(px(240.0)))
         .item_style(move |style: StyleRefinement| {
             style
                 .px_3()

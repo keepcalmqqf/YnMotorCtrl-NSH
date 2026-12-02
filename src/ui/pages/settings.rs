@@ -8,7 +8,9 @@ use crate::core::helpers::save_all;
 use crate::core::protocol;
 use crate::ui::icons::IconName;
 use crate::ui::theme_test;
-use crate::ui::widgets::{card_surface, icon_tile, info_card, reactive_color, value_slider};
+use crate::ui::widgets::{
+    baud_select, card_surface, icon_tile, info_card, reactive_color, value_slider,
+};
 
 pub fn settings_page(
     theme_mode: Signal<config::ThemeMode>,
@@ -25,6 +27,8 @@ pub fn settings_page(
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
     let accent = reactive_color(dark.clone(), |palette| palette.accent);
     let on_accent = reactive_color(dark.clone(), |palette| palette.on_accent);
+    let card = reactive_color(dark.clone(), |palette| palette.card);
+    let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
     let secondary_button = reactive_color(dark.clone(), |palette| palette.secondary_button);
     let secondary_button_text =
         reactive_color(dark.clone(), |palette| palette.secondary_button_text);
@@ -330,59 +334,32 @@ pub fn settings_page(
                         .child(
                             view()
                                 .flex_row()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
+                                .gap_2()
                                 .child(text("串口波特率").font_weight(FontWeight::SEMIBOLD))
-                                .child(
-                                    text(move || format!("当前 {}", baud.get()))
-                                        .text_sm()
-                                        .text_color(move || rgb(muted.get())),
-                                ),
-                        )
-                        .child(view().flex_row().flex_wrap().gap_2().children(
-                            config::BAUD_RATES.into_iter().map({
-                                let baud = baud.clone();
-                                let save_settings = save_settings.clone();
-                                let apply_baud = apply_baud.clone();
-                                let accent = accent.clone();
-                                let on_accent = on_accent.clone();
-                                let secondary_button = secondary_button.clone();
-                                let secondary_button_text = secondary_button_text.clone();
-                                move |rate| {
-                                    let baud = baud.clone();
-                                    let save_settings = save_settings.clone();
-                                    let apply_baud = apply_baud.clone();
-                                    let accent = accent.clone();
-                                    let on_accent = on_accent.clone();
-                                    let secondary_button = secondary_button.clone();
-                                    let secondary_button_text = secondary_button_text.clone();
-                                    button()
-                                        .on_press(move || {
+                                .child(baud_select(
+                                    baud.clone(),
+                                    card.clone(),
+                                    card_border.clone(),
+                                    muted.clone(),
+                                    accent.clone(),
+                                    {
+                                        let apply_baud = apply_baud.clone();
+                                        let save_settings = save_settings.clone();
+                                        move |rate| {
                                             apply_baud(rate);
                                             save_settings();
-                                        })
-                                        .px_3()
-                                        .py_1()
-                                        .rounded(px(8.0))
-                                        .bg(move || {
-                                            if baud.get() == rate {
-                                                rgb(accent.get())
-                                            } else {
-                                                rgb(secondary_button.get())
-                                            }
-                                        })
-                                        .child(text(format!("{rate}")).text_sm().text_color(
-                                            move || {
-                                                if baud.get() == rate {
-                                                    rgb(on_accent.get())
-                                                } else {
-                                                    rgb(secondary_button_text.get())
-                                                }
-                                            },
-                                        ))
-                                }
-                            }),
-                        )),
+                                        }
+                                    },
+                                )),
+                        )
+                        .child(
+                            text("选择后立即应用到当前串口连接，并保存为下次启动的默认值。")
+                                .text_sm()
+                                .text_color(move || rgb(muted.get())),
+                        ),
                 )
                 .child(info_card(
                     "当前配置",
