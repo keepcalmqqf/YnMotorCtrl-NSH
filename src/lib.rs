@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nsh_base::button;
+use nsh_core::desktop::{WindowAttributes, WindowKind};
 use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
 
@@ -20,8 +21,17 @@ use transport::{SerialDevice, SerialTransportHandle};
 
 const PROTOCOL_PIPES: &str = "pipe0 / pipe3 / pipe4 / pipe5";
 const CHANNEL_COLORS: [u32; 3] = [0x2563eb, 0x16a34a, 0xf97316];
+const CHANNEL_COLORS_DARK: [u32; 3] = [0x60a5fa, 0x4ade80, 0xfb923c];
 const UI_TICK: Duration = Duration::from_millis(50);
 const SCAN_FEEDBACK_DELAY: Duration = Duration::from_millis(400);
+
+fn channel_colors(dark: bool) -> [u32; 3] {
+    if dark {
+        CHANNEL_COLORS_DARK
+    } else {
+        CHANNEL_COLORS
+    }
+}
 
 fn clock_text() -> String {
     let seconds = SystemTime::now()
@@ -145,6 +155,102 @@ fn protocol_summary() -> Vec<(&'static str, String)> {
 fn reactive_color(dark: Memo<bool>, select: fn(theme::Palette) -> u32) -> Memo<u32> {
     let dark = dark.clone();
     computed(move || select(theme::palette(dark.get())))
+}
+
+fn card_surface(dark: Memo<bool>) -> View {
+    let card = reactive_color(dark.clone(), |palette| palette.card);
+    let border = reactive_color(dark.clone(), |palette| palette.card_border);
+    view()
+        .p_5()
+        .rounded(px(16.0))
+        .bg(move || rgb(card.get()))
+        .border_1()
+        .border_color(move || rgb(border.get()))
+}
+
+fn icon_tile(glyph: &'static str, dark: Memo<bool>) -> View {
+    let soft = reactive_color(dark.clone(), |palette| palette.accent_soft);
+    view()
+        .size(px(42.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(12.0))
+        .bg(move || rgb(soft.get()))
+        .child(
+            text_element(glyph, dark)
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+}
+
+fn text_element(glyph: &'static str, dark: Memo<bool>) -> Text {
+    let text_color = reactive_color(dark, |palette| palette.accent_soft_text);
+    text(glyph).text_color(move || rgb(text_color.get()))
+}
+
+fn divider(dark: Memo<bool>) -> View {
+    let border = reactive_color(dark, |palette| palette.card_border);
+    view().h(px(1.0)).w_full().bg(move || rgb(border.get()))
+}
+
+fn kv_row(label: &'static str, value: impl IntoReactive<SharedString>, dark: Memo<bool>) -> View {
+    let muted = reactive_color(dark.clone(), |palette| palette.muted);
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .py_2()
+        .child(text(label).text_sm().text_color(move || rgb(muted.get())))
+        .child(text(value).text_sm().font_weight(FontWeight::MEDIUM))
+}
+
+fn value_slider(
+    value: impl Fn() -> f64 + 'static,
+    min: f64,
+    max: f64,
+    step: f64,
+    dark: Memo<bool>,
+    on_change: impl Fn(f64) + 'static,
+) -> impl IntoElement {
+    let rail = reactive_color(dark.clone(), |palette| palette.secondary_button_hover);
+    let accent = reactive_color(dark.clone(), |palette| palette.accent);
+    let thumb_border = reactive_color(dark, |palette| palette.card);
+    nsh_base::slider()
+        .value(move || Some(nsh_base::SliderValue::Single(value())))
+        .min(min)
+        .max(max)
+        .step(step)
+        .track_style(|style| style.h(px(28.0)).justify_center())
+        .indicator_style({
+            let rail = rail.clone();
+            move |style| {
+                let rail = rail.clone();
+                style.h(px(6.0)).rounded_full().bg(move || rgb(rail.get()))
+            }
+        })
+        .range_style({
+            let accent = accent.clone();
+            move |style| {
+                let accent = accent.clone();
+                style.h_full().rounded_full().bg(move || rgb(accent.get()))
+            }
+        })
+        .thumb_style({
+            let accent = accent.clone();
+            let thumb_border = thumb_border.clone();
+            move |style| {
+                let accent = accent.clone();
+                let thumb_border = thumb_border.clone();
+                style
+                    .size(px(18.0))
+                    .rounded_full()
+                    .bg(move || rgb(accent.get()))
+                    .border_2()
+                    .border_color(move || rgb(thumb_border.get()))
+            }
+        })
+        .on_change(move |value: &nsh_base::SliderValue| on_change(value.start()))
 }
 
 #[native_module("ynmotorctrl-nsh/native")]
@@ -707,156 +813,162 @@ pub fn App() -> impl IntoElement {
         }
     };
 
-    app_window().id("main").content({
-        let page = page.clone();
-        let connected = connected.clone();
-        let link_online = link_online.clone();
-        let scanning = scanning.clone();
-        let port_path = port_path.clone();
-        let connected_port = connected_port.clone();
-        let devices_scanned = devices_scanned.clone();
-        let devices = devices.clone();
-        let sampling = sampling.clone();
-        let motor_running = motor_running.clone();
-        let logs_paused = logs_paused.clone();
-        let theme_mode = theme_mode.clone();
-        let dark = dark.clone();
-        let speed = speed.clone();
-        let uvw_gain = uvw_gain.clone();
-        let baud = baud.clone();
-        let sample_window = sample_window.clone();
-        let message = message.clone();
-        let logs = logs.clone();
-        let uvw = uvw.clone();
-        let id_iq = id_iq.clone();
-        let vd_vq = vd_vq.clone();
-        let connect = connect.clone();
-        let disconnect = disconnect.clone();
-        let scan = scan.clone();
-        let start_stop_motor = start_stop_motor.clone();
-        let toggle_sampling = toggle_sampling.clone();
-        let persist_display = persist_display.clone();
-        let toggle_logs = toggle_logs.clone();
-        let clear_logs = clear_logs.clone();
-        move || {
-            view()
-                .flex_1()
-                .flex_row()
-                .bg(move || rgb(theme::palette(dark.get()).app_background))
-                .text_color(move || rgb(theme::palette(dark.get()).foreground))
-                .child(sidebar(
-                    page.clone(),
-                    connected.clone(),
-                    link_online.clone(),
-                    dark.clone(),
-                ))
-                .child(
-                    view()
-                        .flex_1()
-                        .flex_col()
-                        .child(top_bar(
-                            page.clone(),
-                            connected.clone(),
-                            link_online.clone(),
-                            message.clone(),
-                            dark.clone(),
-                        ))
-                        .child(view().flex_1().p_5().child(dynamic({
-                            let page = page.clone();
-                            let connected = connected.clone();
-                            let scanning = scanning.clone();
-                            let port_path = port_path.clone();
-                            let connected_port = connected_port.clone();
-                            let devices_scanned = devices_scanned.clone();
-                            let devices = devices.clone();
-                            let baud = baud.clone();
-                            let connect = connect.clone();
-                            let disconnect = disconnect.clone();
-                            let scan = scan.clone();
-                            let motor_running = motor_running.clone();
-                            let speed = speed.clone();
-                            let start_stop_motor = start_stop_motor.clone();
-                            let sampling = sampling.clone();
-                            let sample_window = sample_window.clone();
-                            let uvw = uvw.clone();
-                            let id_iq = id_iq.clone();
-                            let vd_vq = vd_vq.clone();
-                            let uvw_gain = uvw_gain.clone();
-                            let toggle_sampling = toggle_sampling.clone();
-                            let logs = logs.clone();
-                            let logs_paused = logs_paused.clone();
-                            let log_timestamp = log_timestamp.clone();
-                            let log_font_scale = log_font_scale.clone();
-                            let persist_display = persist_display.clone();
-                            let toggle_logs = toggle_logs.clone();
-                            let clear_logs = clear_logs.clone();
-                            let theme_mode = theme_mode.clone();
-                            let dark = dark.clone();
-                            move || match page.get() {
-                                Page::Device => device_page(
-                                    connected.clone(),
-                                    scanning.clone(),
-                                    port_path.clone(),
-                                    connected_port.clone(),
-                                    devices_scanned.clone(),
-                                    devices.clone(),
-                                    baud.clone(),
-                                    dark.clone(),
-                                    connect.clone(),
-                                    disconnect.clone(),
-                                    scan.clone(),
-                                )
-                                .into_element(),
-                                Page::Control => control_page(
-                                    connected.clone(),
-                                    motor_running.clone(),
-                                    command_pending.clone(),
-                                    speed.clone(),
-                                    persist_display.clone(),
-                                    dark.clone(),
-                                    start_stop_motor.clone(),
-                                )
-                                .into_element(),
-                                Page::Monitor => monitor_page(
-                                    connected.clone(),
-                                    sampling.clone(),
-                                    sample_window.clone(),
-                                    uvw.clone(),
-                                    id_iq.clone(),
-                                    vd_vq.clone(),
-                                    uvw_gain.clone(),
-                                    toggle_sampling.clone(),
-                                    dark.clone(),
-                                )
-                                .into_element(),
-                                Page::Log => log_page(
-                                    logs.clone(),
-                                    logs_paused.clone(),
-                                    log_timestamp.clone(),
-                                    log_font_scale.clone(),
-                                    persist_display.clone(),
-                                    dark.clone(),
-                                    toggle_logs.clone(),
-                                    clear_logs.clone(),
-                                )
-                                .into_element(),
-                                Page::Settings => settings_page(
-                                    theme_mode.clone(),
-                                    baud.clone(),
-                                    sample_window.clone(),
-                                    speed.clone(),
-                                    uvw_gain.clone(),
-                                    log_timestamp.clone(),
-                                    log_font_scale.clone(),
-                                    connected.clone(),
-                                    toggle_sampling.clone(),
-                                )
-                                .into_element(),
-                            }
-                        }))),
-                )
-        }
-    })
+    let mut window_attributes = WindowAttributes::for_kind(WindowKind::Normal);
+    window_attributes.min_size = Some(Some(size(px(920.0), px(640.0))));
+    app_window()
+        .id("main")
+        .default_size(size(px(1180.0), px(780.0)))
+        .attributes(window_attributes)
+        .content({
+            let page = page.clone();
+            let connected = connected.clone();
+            let link_online = link_online.clone();
+            let scanning = scanning.clone();
+            let port_path = port_path.clone();
+            let connected_port = connected_port.clone();
+            let devices_scanned = devices_scanned.clone();
+            let devices = devices.clone();
+            let sampling = sampling.clone();
+            let motor_running = motor_running.clone();
+            let logs_paused = logs_paused.clone();
+            let theme_mode = theme_mode.clone();
+            let dark = dark.clone();
+            let speed = speed.clone();
+            let uvw_gain = uvw_gain.clone();
+            let baud = baud.clone();
+            let sample_window = sample_window.clone();
+            let message = message.clone();
+            let logs = logs.clone();
+            let uvw = uvw.clone();
+            let id_iq = id_iq.clone();
+            let vd_vq = vd_vq.clone();
+            let connect = connect.clone();
+            let disconnect = disconnect.clone();
+            let scan = scan.clone();
+            let start_stop_motor = start_stop_motor.clone();
+            let toggle_sampling = toggle_sampling.clone();
+            let persist_display = persist_display.clone();
+            let toggle_logs = toggle_logs.clone();
+            let clear_logs = clear_logs.clone();
+            move || {
+                view()
+                    .flex_1()
+                    .flex_row()
+                    .bg(move || rgb(theme::palette(dark.get()).app_background))
+                    .text_color(move || rgb(theme::palette(dark.get()).foreground))
+                    .child(sidebar(
+                        page.clone(),
+                        connected.clone(),
+                        link_online.clone(),
+                        dark.clone(),
+                    ))
+                    .child(
+                        view()
+                            .flex_1()
+                            .flex_col()
+                            .child(top_bar(
+                                page.clone(),
+                                connected.clone(),
+                                link_online.clone(),
+                                message.clone(),
+                                dark.clone(),
+                            ))
+                            .child(view().flex_1().p_5().child(dynamic({
+                                let page = page.clone();
+                                let connected = connected.clone();
+                                let scanning = scanning.clone();
+                                let port_path = port_path.clone();
+                                let connected_port = connected_port.clone();
+                                let devices_scanned = devices_scanned.clone();
+                                let devices = devices.clone();
+                                let baud = baud.clone();
+                                let connect = connect.clone();
+                                let disconnect = disconnect.clone();
+                                let scan = scan.clone();
+                                let motor_running = motor_running.clone();
+                                let speed = speed.clone();
+                                let start_stop_motor = start_stop_motor.clone();
+                                let sampling = sampling.clone();
+                                let sample_window = sample_window.clone();
+                                let uvw = uvw.clone();
+                                let id_iq = id_iq.clone();
+                                let vd_vq = vd_vq.clone();
+                                let uvw_gain = uvw_gain.clone();
+                                let toggle_sampling = toggle_sampling.clone();
+                                let logs = logs.clone();
+                                let logs_paused = logs_paused.clone();
+                                let log_timestamp = log_timestamp.clone();
+                                let log_font_scale = log_font_scale.clone();
+                                let persist_display = persist_display.clone();
+                                let toggle_logs = toggle_logs.clone();
+                                let clear_logs = clear_logs.clone();
+                                let theme_mode = theme_mode.clone();
+                                let dark = dark.clone();
+                                move || match page.get() {
+                                    Page::Device => device_page(
+                                        connected.clone(),
+                                        scanning.clone(),
+                                        port_path.clone(),
+                                        connected_port.clone(),
+                                        devices_scanned.clone(),
+                                        devices.clone(),
+                                        baud.clone(),
+                                        dark.clone(),
+                                        connect.clone(),
+                                        disconnect.clone(),
+                                        scan.clone(),
+                                    )
+                                    .into_element(),
+                                    Page::Control => control_page(
+                                        connected.clone(),
+                                        motor_running.clone(),
+                                        command_pending.clone(),
+                                        speed.clone(),
+                                        persist_display.clone(),
+                                        dark.clone(),
+                                        start_stop_motor.clone(),
+                                    )
+                                    .into_element(),
+                                    Page::Monitor => monitor_page(
+                                        connected.clone(),
+                                        sampling.clone(),
+                                        sample_window.clone(),
+                                        uvw.clone(),
+                                        id_iq.clone(),
+                                        vd_vq.clone(),
+                                        uvw_gain.clone(),
+                                        toggle_sampling.clone(),
+                                        dark.clone(),
+                                    )
+                                    .into_element(),
+                                    Page::Log => log_page(
+                                        logs.clone(),
+                                        logs_paused.clone(),
+                                        log_timestamp.clone(),
+                                        log_font_scale.clone(),
+                                        persist_display.clone(),
+                                        dark.clone(),
+                                        toggle_logs.clone(),
+                                        clear_logs.clone(),
+                                    )
+                                    .into_element(),
+                                    Page::Settings => settings_page(
+                                        theme_mode.clone(),
+                                        baud.clone(),
+                                        sample_window.clone(),
+                                        speed.clone(),
+                                        uvw_gain.clone(),
+                                        log_timestamp.clone(),
+                                        log_font_scale.clone(),
+                                        connected.clone(),
+                                        toggle_sampling.clone(),
+                                    )
+                                    .into_element(),
+                                }
+                            }))),
+                    )
+            }
+        })
 }
 
 fn sidebar(
@@ -867,27 +979,40 @@ fn sidebar(
 ) -> AnyElement {
     let sidebar_bg = reactive_color(dark.clone(), |palette| palette.sidebar);
     let sidebar_muted = reactive_color(dark.clone(), |palette| palette.subtle);
-    let nav_text = reactive_color(dark.clone(), |palette| palette.foreground);
+    let nav_text = reactive_color(dark.clone(), |palette| palette.muted);
+    let accent = reactive_color(dark.clone(), |palette| palette.accent);
+    let on_accent = reactive_color(dark.clone(), |palette| palette.on_accent);
+    let accent_soft_text = reactive_color(dark.clone(), |palette| palette.accent_soft_text);
+    let card = reactive_color(dark.clone(), |palette| palette.card);
+    let border = reactive_color(dark.clone(), |palette| palette.card_border);
+    let success = reactive_color(dark.clone(), |palette| palette.success);
+    let warning = reactive_color(dark.clone(), |palette| palette.warning);
     view()
-        .w(px(190.0))
+        .w(px(216.0))
         .flex_col()
-        .gap_1()
         .p_4()
         .bg(move || rgb(sidebar_bg.get()))
+        .border_r_1()
+        .border_color(move || rgb(border.get()))
         .child(
             view()
                 .flex_row()
                 .items_center()
-                .gap_2()
-                .mb_5()
+                .gap_3()
+                .mb_6()
                 .child(
                     view()
-                        .size(px(36.0))
+                        .size(px(40.0))
                         .items_center()
                         .justify_center()
-                        .rounded(px(10.0))
-                        .bg(rgb(0x2563eb))
-                        .child(text("M").text_lg().text_color(white())),
+                        .rounded(px(12.0))
+                        .bg(move || rgb(accent.get()))
+                        .child(
+                            text("M")
+                                .text_lg()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(move || rgb(on_accent.get())),
+                        ),
                 )
                 .child(
                     view()
@@ -897,83 +1022,117 @@ fn sidebar(
                                 .font_weight(FontWeight::BOLD),
                         )
                         .child(
-                            text("电机监控与调试上位机")
+                            text("电机监控与调试")
                                 .text_xs()
                                 .text_color(move || rgb(sidebar_muted.get())),
                         ),
                 ),
         )
-        .children(PAGES.into_iter().map(move |item| {
-            let page = page.clone();
-            button()
-                .on_press(move || page.set(item))
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py_3()
-                .rounded(px(10.0))
-                .bg(move || {
-                    if page.get() == item {
-                        rgb(0x2563eb)
-                    } else {
-                        rgba(0x00000000)
-                    }
-                })
-                .active(|style| style.opacity(0.75))
-                .child(text(item.icon()).text_lg().text_color(move || {
-                    if page.get() == item || dark.get() {
-                        rgb(0xffffff)
-                    } else {
-                        rgb(nav_text.get())
-                    }
-                }))
-                .child(text(item.label()).text_color(move || {
-                    if page.get() == item || dark.get() {
-                        rgb(0xffffff)
-                    } else {
-                        rgb(nav_text.get())
-                    }
-                }))
-        }))
         .child(
-            view().flex_1().justify_end().child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .rounded(px(8.0))
-                    .bg(move || {
-                        if dark.get() {
-                            rgb(0x172554)
+            view().mb_2().child(
+                text("工作区")
+                    .text_xs()
+                    .text_color(move || rgb(sidebar_muted.get())),
+            ),
+        )
+        .child(
+            view()
+                .flex_col()
+                .gap_1()
+                .flex_1()
+                .children(PAGES.into_iter().map({
+                    let page = page.clone();
+                    let nav_text = nav_text.clone();
+                    let accent = accent.clone();
+                    let on_accent = on_accent.clone();
+                    let accent_soft_text = accent_soft_text.clone();
+                    move |item| {
+                        let page = page.clone();
+                        let nav_text = nav_text.clone();
+                        let accent = accent.clone();
+                        let on_accent = on_accent.clone();
+                        let accent_soft_text = accent_soft_text.clone();
+                        button()
+                            .on_press(move || page.set(item))
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(10.0))
+                            .bg(move || {
+                                if page.get() == item {
+                                    rgb(accent.get())
+                                } else {
+                                    rgba(0x00000000)
+                                }
+                            })
+                            .active(|style| style.opacity(0.75))
+                            .child(text(item.icon()).text_base().text_color(move || {
+                                if page.get() == item {
+                                    rgb(on_accent.get())
+                                } else {
+                                    rgb(accent_soft_text.get())
+                                }
+                            }))
+                            .child(text(item.label()).text_sm().text_color(move || {
+                                if page.get() == item {
+                                    rgb(on_accent.get())
+                                } else {
+                                    rgb(nav_text.get())
+                                }
+                            }))
+                    }
+                })),
+        )
+        .child(
+            view()
+                .flex_col()
+                .gap_3()
+                .rounded(px(12.0))
+                .bg(move || rgb(card.get()))
+                .border_1()
+                .border_color(move || rgb(border.get()))
+                .p_3()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text("链路状态")
+                                .text_xs()
+                                .text_color(move || rgb(sidebar_muted.get())),
+                        )
+                        .child(view().size(px(7.0)).rounded_full().bg(move || {
+                            if connected.get() && link_online.get() {
+                                rgb(success.get())
+                            } else if connected.get() {
+                                rgb(warning.get())
+                            } else {
+                                rgb(sidebar_muted.get())
+                            }
+                        })),
+                )
+                .child(
+                    text(move || {
+                        if connected.get() && link_online.get() {
+                            "链路在线"
+                        } else if connected.get() {
+                            "链路超时"
                         } else {
-                            rgb(0xe0f2fe)
+                            "链路离线"
                         }
                     })
-                    .px_3()
-                    .py_2()
-                    .child(view().size(px(8.0)).rounded_full().bg(move || {
-                        if connected.get() && link_online.get() {
-                            rgb(0x22c55e)
-                        } else if connected.get() {
-                            rgb(0xf97316)
-                        } else {
-                            rgb(0x94a3b8)
-                        }
-                    }))
-                    .child(
-                        text(move || {
-                            if connected.get() && link_online.get() {
-                                "链路在线"
-                            } else if connected.get() {
-                                "链路超时"
-                            } else {
-                                "链路离线"
-                            }
-                        })
-                        .text_sm(),
-                    ),
-            ),
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(divider(dark.clone()))
+                .child(
+                    text("v1.0.0 · NSH")
+                        .text_xs()
+                        .text_color(move || rgb(sidebar_muted.get())),
+                ),
         )
         .into_element()
 }
@@ -985,39 +1144,42 @@ fn top_bar(
     message: Signal<String>,
     dark: Memo<bool>,
 ) -> AnyElement {
+    let top_bar = reactive_color(dark.clone(), |palette| palette.top_bar);
+    let border = reactive_color(dark.clone(), |palette| palette.card_border);
+    let muted = reactive_color(dark.clone(), |palette| palette.muted);
     view()
-        .h(px(64.0))
+        .h(px(76.0))
         .flex_row()
         .items_center()
         .justify_between()
         .px_6()
-        .bg(move || {
-            if dark.get() {
-                rgb(0x0b1220)
-            } else {
-                rgb(0xffffff)
-            }
-        })
+        .bg(move || rgb(top_bar.get()))
+        .border_b_1()
+        .border_color(move || rgb(border.get()))
         .child(
             view()
+                .flex_col()
+                .gap_1()
+                .flex_1()
+                .overflow_hidden()
                 .child(
                     text(move || page.get().label())
-                        .text_xl()
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .text_2xl()
+                        .font_weight(FontWeight::BOLD),
                 )
-                .child(text(move || message.get()).text_sm().text_color(move || {
-                    if dark.get() {
-                        rgb(0x94a3b8)
-                    } else {
-                        rgb(0x64748b)
-                    }
-                })),
+                .child(
+                    text(move || message.get())
+                        .text_sm()
+                        .truncate()
+                        .text_color(move || rgb(muted.get())),
+                ),
         )
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap_2()
+                .flex_shrink_0()
                 .child(small_badge(
                     move || {
                         if connected.get() && link_online.get() {
@@ -1048,26 +1210,29 @@ fn small_badge(
     ok: impl Fn() -> bool + 'static,
     dark: Memo<bool>,
 ) -> impl IntoElement {
+    let card = reactive_color(dark.clone(), |palette| palette.card);
+    let border = reactive_color(dark.clone(), |palette| palette.card_border);
+    let muted = reactive_color(dark.clone(), |palette| palette.muted);
+    let success = reactive_color(dark.clone(), |palette| palette.success);
+    let subtle = reactive_color(dark.clone(), |palette| palette.subtle);
     view()
+        .flex_row()
+        .items_center()
+        .gap_2()
         .px_3()
         .py_1()
         .rounded_full()
-        .bg(move || {
-            if dark.get() {
-                rgb(0x1e293b)
-            } else {
-                rgb(0xf1f5f9)
-            }
-        })
-        .child(text(label).text_xs().text_color(move || {
+        .bg(move || rgb(card.get()))
+        .border_1()
+        .border_color(move || rgb(border.get()))
+        .child(view().size(px(6.0)).rounded_full().bg(move || {
             if ok() {
-                rgb(0x16a34a)
-            } else if dark.get() {
-                rgb(0x94a3b8)
+                rgb(success.get())
             } else {
-                rgb(0x64748b)
+                rgb(subtle.get())
             }
         }))
+        .child(text(label).text_xs().text_color(move || rgb(muted.get())))
 }
 
 fn device_page(
@@ -1086,41 +1251,35 @@ fn device_page(
     let card = reactive_color(dark.clone(), |palette| palette.card);
     let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
-    let subtle = reactive_color(dark.clone(), |palette| palette.subtle);
+    let accent = reactive_color(dark.clone(), |palette| palette.accent);
+    let on_accent = reactive_color(dark.clone(), |palette| palette.on_accent);
     let secondary_button = reactive_color(dark.clone(), |palette| palette.secondary_button);
     let secondary_button_text =
         reactive_color(dark.clone(), |palette| palette.secondary_button_text);
-    let secondary_button_hover =
-        reactive_color(dark.clone(), |palette| palette.secondary_button_hover);
     scroll()
         .flex_1()
         .child(
             view()
                 .flex_col()
-                .gap_4()
+                .gap_5()
                 .child(
                     view()
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap_4()
                         .child(
                             view()
-                                .child(text("串口设备").text_lg().font_weight(FontWeight::SEMIBOLD))
-                                .child(
-                                    text(move || {
-                                        if devices_scanned.get() {
-                                            "扫描完成"
-                                        } else {
-                                            "尚未扫描"
-                                        }
-                                    })
-                                    .text_xs()
-                                    .text_color(rgb(subtle.get())),
-                                )
+                                .child(text("串口设备").text_xl().font_weight(FontWeight::BOLD))
                                 .child(
                                     text(move || {
                                         format!(
-                                            "当前 {} bps · {} · {}",
+                                            "{} · {} bps · {} · {}",
+                                            if devices_scanned.get() {
+                                                "扫描完成"
+                                            } else {
+                                                "尚未扫描"
+                                            },
                                             baud.get(),
                                             transport::SERIAL_FRAME,
                                             transport::FLOW_CONTROL,
@@ -1135,8 +1294,8 @@ fn device_page(
                                 .on_press(scan.clone())
                                 .px_4()
                                 .py_2()
-                                .rounded(px(8.0))
-                                .bg(move || rgb(secondary_button.get()))
+                                .rounded(px(10.0))
+                                .bg(move || rgb(accent.get()))
                                 .active(|style| style.opacity(0.7))
                                 .child(
                                     text(move || {
@@ -1146,7 +1305,9 @@ fn device_page(
                                             "扫描设备"
                                         }
                                     })
-                                    .text_color(move || rgb(secondary_button_text.get())),
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || rgb(on_accent.get())),
                                 ),
                         ),
                 )
@@ -1161,12 +1322,21 @@ fn device_page(
                         let devices = devices.get();
                         if devices.is_empty() {
                             return view()
-                                .p_8()
-                                .rounded(px(14.0))
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .py_10()
+                                .rounded(px(16.0))
                                 .bg(move || rgb(card.get()))
                                 .border_1()
                                 .border_color(move || rgb(card_border.get()))
-                                .child(text("尚未发现串口设备"))
+                                .child(icon_tile("◉", dark.clone()))
+                                .child(
+                                    text("尚未发现串口设备")
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
                                 .child(
                                     text("请插入设备后点击“扫描设备”重新读取")
                                         .text_sm()
@@ -1194,113 +1364,18 @@ fn device_page(
                                     } else {
                                         "COM"
                                     };
-                                    let path_for_card = path.clone();
-                                    let selected_path_text = path.clone();
-                                    let selected_path_bg = path.clone();
-                                    let selected_path_label = path.clone();
-                                    let selected_path_color = path.clone();
-                                    let action_path = path.clone();
-                                    view()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(device_card(
-                                            device.name,
-                                            path_for_card,
-                                            device.description,
-                                            kind,
-                                            connected.clone(),
-                                            connected_port.clone(),
-                                            port_path.clone(),
-                                            connect.clone(),
-                                            disconnect.clone(),
-                                            dark.clone(),
-                                        ))
-                                        .child(
-                                            view()
-                                                .flex_row()
-                                                .items_center()
-                                                .justify_between()
-                                                .child(
-                                                    text({
-                                                        let port_path = port_path.clone();
-                                                        move || {
-                                                            if port_path.get() == selected_path_text
-                                                            {
-                                                                "已选择"
-                                                            } else {
-                                                                "点击选择"
-                                                            }
-                                                        }
-                                                    })
-                                                    .text_sm(),
-                                                )
-                                                .child(
-                                                    button()
-                                                        .on_press({
-                                                            let port_path = port_path.clone();
-                                                            let connected = connected.clone();
-                                                            let connected_port =
-                                                                connected_port.clone();
-                                                            let connect = connect.clone();
-                                                            let disconnect = disconnect.clone();
-                                                            move || {
-                                                                press_device_action(
-                                                                    &action_path,
-                                                                    port_path.clone(),
-                                                                    connected.clone(),
-                                                                    connected_port.clone(),
-                                                                    connect.clone(),
-                                                                    disconnect.clone(),
-                                                                );
-                                                            }
-                                                        })
-                                                        .px_3()
-                                                        .py_1()
-                                                        .rounded(px(6.0))
-                                                        .bg({
-                                                            let port_path = port_path.clone();
-                                                            move || {
-                                                                if port_path.get()
-                                                                    == selected_path_bg
-                                                                {
-                                                                    rgb(0x2563eb)
-                                                                } else {
-                                                                    rgb(secondary_button_hover
-                                                                        .get())
-                                                                }
-                                                            }
-                                                        })
-                                                        .child(
-                                                            text({
-                                                                let port_path = port_path.clone();
-                                                                move || {
-                                                                    if port_path.get()
-                                                                        == selected_path_label
-                                                                    {
-                                                                        "当前设备"
-                                                                    } else {
-                                                                        "选择设备"
-                                                                    }
-                                                                }
-                                                            })
-                                                            .text_sm()
-                                                            .text_color({
-                                                                let port_path = port_path.clone();
-                                                                move || {
-                                                                    if port_path.get()
-                                                                        == selected_path_color
-                                                                    {
-                                                                        rgb(0xffffff)
-                                                                    } else {
-                                                                        rgb(secondary_button_text
-                                                                            .get())
-                                                                    }
-                                                                }
-                                                            }),
-                                                        ),
-                                                ),
-                                        )
-                                        .into_element()
+                                    device_card(
+                                        device.name,
+                                        path,
+                                        device.description,
+                                        kind,
+                                        connected.clone(),
+                                        connected_port.clone(),
+                                        port_path.clone(),
+                                        connect.clone(),
+                                        disconnect.clone(),
+                                        dark.clone(),
+                                    )
                                 }
                             }))
                             .into_element()
@@ -1308,38 +1383,63 @@ fn device_page(
                 }))
                 .child(
                     view()
-                        .flex_row()
-                        .items_center()
+                        .flex_col()
                         .gap_3()
-                        .p_4()
-                        .rounded(px(12.0))
+                        .p_5()
+                        .rounded(px(16.0))
                         .bg(move || rgb(card.get()))
                         .border_1()
                         .border_color(move || rgb(card_border.get()))
-                        .child(text("波特率"))
-                        .children(config::BAUD_RATES.into_iter().map({
-                            let baud = baud.clone();
-                            move |rate| {
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(text("波特率").font_weight(FontWeight::SEMIBOLD))
+                                .child(
+                                    text(move || format!("{} bps", baud.get()))
+                                        .text_sm()
+                                        .text_color(move || rgb(muted.get())),
+                                ),
+                        )
+                        .child(view().flex_row().flex_wrap().gap_2().children(
+                            config::BAUD_RATES.into_iter().map({
                                 let baud = baud.clone();
-                                button()
-                                    .on_press(move || baud.set(rate))
-                                    .px_3()
-                                    .py_1()
-                                    .rounded(px(6.0))
-                                    .bg(move || {
-                                        if baud.get() == rate {
-                                            rgb(0xdbeafe)
-                                        } else {
-                                            rgb(secondary_button_hover.get())
-                                        }
-                                    })
-                                    .child(
-                                        text(format!("{}", rate))
-                                            .text_sm()
-                                            .text_color(move || rgb(secondary_button_text.get())),
-                                    )
-                            }
-                        })),
+                                let accent = accent.clone();
+                                let on_accent = on_accent.clone();
+                                let secondary_button = secondary_button.clone();
+                                let secondary_button_text = secondary_button_text.clone();
+                                move |rate| {
+                                    let baud = baud.clone();
+                                    let accent = accent.clone();
+                                    let on_accent = on_accent.clone();
+                                    let secondary_button = secondary_button.clone();
+                                    let secondary_button_text = secondary_button_text.clone();
+                                    button()
+                                        .on_press(move || baud.set(rate))
+                                        .px_3()
+                                        .py_1()
+                                        .rounded(px(8.0))
+                                        .bg(move || {
+                                            if baud.get() == rate {
+                                                rgb(accent.get())
+                                            } else {
+                                                rgb(secondary_button.get())
+                                            }
+                                        })
+                                        .active(|style| style.opacity(0.75))
+                                        .child(text(format!("{}", rate)).text_sm().text_color(
+                                            move || {
+                                                if baud.get() == rate {
+                                                    rgb(on_accent.get())
+                                                } else {
+                                                    rgb(secondary_button_text.get())
+                                                }
+                                            },
+                                        ))
+                                }
+                            }),
+                        )),
                 )
                 .child(info_card("协议状态", protocol_summary(), dark.clone())),
         )
@@ -1389,6 +1489,9 @@ fn device_card(
     let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
     let subtle = reactive_color(dark.clone(), |palette| palette.subtle);
+    let accent = reactive_color(dark.clone(), |palette| palette.accent);
+    let on_accent = reactive_color(dark.clone(), |palette| palette.on_accent);
+    let success = reactive_color(dark.clone(), |palette| palette.success);
     let secondary_button = reactive_color(dark.clone(), |palette| palette.secondary_button);
     let secondary_button_text =
         reactive_color(dark.clone(), |palette| palette.secondary_button_text);
@@ -1396,89 +1499,164 @@ fn device_card(
         .flex_row()
         .items_center()
         .justify_between()
-        .p_5()
-        .rounded(px(14.0))
+        .gap_4()
+        .p_4()
+        .rounded(px(16.0))
         .bg(move || rgb(card.get()))
         .border_1()
-        .border_color(move || rgb(card_border.get()))
+        .border_color({
+            let path = path.clone();
+            let port_path = port_path.clone();
+            move || {
+                if port_path.get() == path {
+                    rgb(accent.get())
+                } else {
+                    rgb(card_border.get())
+                }
+            }
+        })
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap_4()
+                .flex_1()
                 .child(
                     view()
-                        .size(px(44.0))
+                        .size(px(42.0))
                         .items_center()
                         .justify_center()
-                        .rounded(px(10.0))
-                        .bg(rgb(0xdbeafe))
-                        .child(text(kind).text_sm().text_color(rgb(0x1d4ed8))),
+                        .rounded(px(12.0))
+                        .bg({
+                            let accent = accent.clone();
+                            move || rgb(accent.get()).opacity(0.12)
+                        })
+                        .child(
+                            text(kind)
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || rgb(accent.get())),
+                        ),
                 )
                 .child(
                     view()
-                        .child(text(name_for_text).font_weight(FontWeight::SEMIBOLD))
+                        .flex_col()
+                        .gap_1()
+                        .overflow_hidden()
+                        .child(
+                            text(name_for_text)
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        )
                         .child(
                             text(path_for_text)
                                 .text_sm()
+                                .truncate()
                                 .text_color(move || rgb(muted.get())),
                         )
                         .child(
                             text(description_for_text)
                                 .text_xs()
+                                .truncate()
                                 .text_color(move || rgb(subtle.get())),
                         ),
                 ),
         )
         .child(
-            button()
-                .on_press({
-                    let path = path.clone();
-                    let port_path = port_path.clone();
-                    let connect = connect.clone();
-                    let disconnect = disconnect.clone();
-                    move || {
-                        press_device_action(
-                            &path,
-                            port_path.clone(),
-                            connected.clone(),
-                            connected_port.clone(),
-                            connect.clone(),
-                            disconnect.clone(),
-                        );
-                    }
-                })
-                .px_5()
-                .py_2()
-                .rounded(px(8.0))
-                .bg({
-                    let path = path.clone();
-                    move || {
-                        if connected.get() && connected_port.get() == path {
-                            rgb(secondary_button.get())
-                        } else {
-                            rgb(0x2563eb)
-                        }
-                    }
-                })
-                .active(|style| style.opacity(0.8))
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
                 .child(
-                    text({
-                        let path = path.clone();
-                        move || disconnect_label(&path, connected.get(), &connected_port.get())
-                    })
-                    .text_color({
-                        let path = path.clone();
-                        move || {
-                            if disconnect_label(&path, connected.get(), &connected_port.get())
-                                == "断开"
-                            {
-                                rgb(secondary_button_text.get())
-                            } else {
-                                rgb(0xffffff)
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(view().size(px(6.0)).rounded_full().bg({
+                            let path = path.clone();
+                            move || {
+                                if connected.get() && connected_port.get() == path {
+                                    rgb(success.get())
+                                } else {
+                                    rgb(subtle.get())
+                                }
                             }
-                        }
-                    }),
+                        }))
+                        .child(
+                            text({
+                                let path = path.clone();
+                                move || {
+                                    if connected.get() && connected_port.get() == path {
+                                        "已连接"
+                                    } else if port_path.get() == path {
+                                        "已选择"
+                                    } else {
+                                        ""
+                                    }
+                                }
+                            })
+                            .text_xs()
+                            .text_color(move || rgb(muted.get())),
+                        ),
+                )
+                .child(
+                    button()
+                        .on_press({
+                            let path = path.clone();
+                            let port_path = port_path.clone();
+                            let connect = connect.clone();
+                            let disconnect = disconnect.clone();
+                            move || {
+                                press_device_action(
+                                    &path,
+                                    port_path.clone(),
+                                    connected.clone(),
+                                    connected_port.clone(),
+                                    connect.clone(),
+                                    disconnect.clone(),
+                                );
+                            }
+                        })
+                        .px_4()
+                        .py_2()
+                        .rounded(px(9.0))
+                        .bg({
+                            let path = path.clone();
+                            move || {
+                                if connected.get() && connected_port.get() == path {
+                                    rgb(secondary_button.get())
+                                } else {
+                                    rgb(accent.get())
+                                }
+                            }
+                        })
+                        .active(|style| style.opacity(0.8))
+                        .child(
+                            text({
+                                let path = path.clone();
+                                move || {
+                                    disconnect_label(&path, connected.get(), &connected_port.get())
+                                }
+                            })
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color({
+                                let path = path.clone();
+                                move || {
+                                    if disconnect_label(
+                                        &path,
+                                        connected.get(),
+                                        &connected_port.get(),
+                                    ) == "断开"
+                                    {
+                                        rgb(secondary_button_text.get())
+                                    } else {
+                                        rgb(on_accent.get())
+                                    }
+                                }
+                            }),
+                        ),
                 ),
         )
 }
@@ -1495,55 +1673,140 @@ fn control_page(
     let card = reactive_color(dark.clone(), |palette| palette.card);
     let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
+    let accent = reactive_color(dark.clone(), |palette| palette.accent);
+    let accent_soft = reactive_color(dark.clone(), |palette| palette.accent_soft);
+    let accent_soft_text = reactive_color(dark.clone(), |palette| palette.accent_soft_text);
+    let secondary_button = reactive_color(dark.clone(), |palette| palette.secondary_button);
+    let secondary_button_text =
+        reactive_color(dark.clone(), |palette| palette.secondary_button_text);
     scroll()
         .flex_1()
         .child(
             view()
                 .flex_col()
-                .gap_4()
+                .gap_5()
+                .child(
+                    view()
+                        .child(
+                            text("电机控制")
+                                .text_xl()
+                                .font_weight(FontWeight::BOLD),
+                        )
+                        .child(
+                            text("下发启动与停止命令，状态以下位机应答为准")
+                                .text_sm()
+                                .text_color(move || rgb(muted.get())),
+                        ),
+                )
                 .child(
                     view()
                         .p_5()
-                        .rounded(px(14.0))
+                        .rounded(px(16.0))
                         .bg(move || rgb(card.get()))
                         .border_1()
                         .border_color(move || rgb(card_border.get()))
                         .flex_col()
-                        .gap_3()
+                        .gap_4()
                         .child(
                             view()
                                 .flex_row()
-                                .items_center()
+                                .items_end()
                                 .justify_between()
-                                .child(text("目标转速").font_weight(FontWeight::SEMIBOLD))
                                 .child(
-                                    text(move || format!("{} rpm", speed.get() as u32))
-                                        .text_lg()
-                                        .text_color(rgb(0x2563eb)),
+                                    view()
+                                        .child(
+                                            text("目标转速")
+                                                .text_sm()
+                                                .text_color(move || rgb(muted.get())),
+                                        )
+                                        .child(
+                                            text(move || format!("{}", speed.get() as u32))
+                                                .text_4xl()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(move || rgb(accent.get())),
+                                        ),
+                                )
+                                .child(
+                                    text("rpm")
+                                        .text_sm()
+                                        .text_color(move || rgb(muted.get())),
                                 ),
                         )
                         .child(
-                            nsh_base::slider()
-                                .value(move || Some(nsh_base::SliderValue::Single(speed.get())))
-                                .min(config::SPEED_MIN)
-                                .max(config::SPEED_MAX)
-                                .step(config::SPEED_STEP)
-                                .on_change({
+                            value_slider(
+                                {
+                                    let speed = speed.clone();
+                                    move || speed.get()
+                                },
+                                config::SPEED_MIN,
+                                config::SPEED_MAX,
+                                config::SPEED_STEP,
+                                dark.clone(),
+                                {
                                     let speed = speed.clone();
                                     let persist_speed = persist_speed.clone();
-                                    move |value: &nsh_base::SliderValue| {
-                                        speed.set(value.start());
+                                    move |value| {
+                                        speed.set(value);
                                         persist_speed();
                                     }
-                                }),
+                                },
+                            ),
                         )
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    text("常用转速")
+                                        .text_xs()
+                                        .text_color(move || rgb(muted.get())),
+                                )
+                                .children([0_u32, 600, 1200, 1800, 2400, 3000].map(|preset| {
+                                    let speed = speed.clone();
+                                    let persist_speed = persist_speed.clone();
+                                    let accent_soft = accent_soft.clone();
+                                    let accent_soft_text = accent_soft_text.clone();
+                                    let secondary_button = secondary_button.clone();
+                                    let secondary_button_text = secondary_button_text.clone();
+                                    button()
+                                        .on_press(move || {
+                                            speed.set(preset as f64);
+                                            persist_speed();
+                                        })
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_full()
+                                        .bg(move || {
+                                            if speed.get() as u32 == preset {
+                                                rgb(accent_soft.get())
+                                            } else {
+                                                rgb(secondary_button.get())
+                                            }
+                                        })
+                                        .active(|style| style.opacity(0.75))
+                                        .child(
+                                            text(format!("{preset}"))
+                                                .text_xs()
+                                                .text_color(move || {
+                                                    if speed.get() as u32 == preset {
+                                                        rgb(accent_soft_text.get())
+                                                    } else {
+                                                        rgb(secondary_button_text.get())
+                                                    }
+                                                }),
+                                        )
+                                })),
+                        )
+                        .child(divider(dark.clone()))
                         .child(
                             text(format!(
                                 "启动/停止命令通过 TX 管道 0x{:02X} 下发；收到下位机应答后状态才会更新。",
                                 protocol::PIPE_COMMAND
                             ))
-                                .text_sm()
-                                .text_color(move || rgb(muted.get())),
+                            .text_sm()
+                            .text_color(move || rgb(muted.get())),
                         ),
                 )
                 .child(
@@ -1554,6 +1817,7 @@ fn control_page(
                             running.clone(),
                             pending.clone(),
                             start_stop.clone(),
+                            dark.clone(),
                         ))
                         .child(status_card(
                             "电机状态",
@@ -1590,26 +1854,49 @@ fn action_button_dynamic(
     running: Signal<bool>,
     pending: Signal<bool>,
     on_press: impl Fn() + Clone + 'static,
+    dark: Memo<bool>,
 ) -> AnyElement {
     let running_bg = running.clone();
     let pending_bg = pending.clone();
     let running_label = running;
     let pending_label = pending;
+    let accent = reactive_color(dark.clone(), |palette| palette.accent);
+    let danger = reactive_color(dark.clone(), |palette| palette.danger);
+    let warning = reactive_color(dark.clone(), |palette| palette.warning);
+    let on_accent = reactive_color(dark, |palette| palette.on_accent);
     button()
         .on_press(move || on_press())
-        .px_5()
-        .py_3()
-        .rounded(px(9.0))
+        .flex_1()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .px_6()
+        .py_4()
+        .rounded(px(12.0))
         .bg(move || {
             if pending_bg.get() {
-                rgb(0xd97706)
+                rgb(warning.get())
             } else if running_bg.get() {
-                rgb(0xf97316)
+                rgb(danger.get())
             } else {
-                rgb(0x2563eb)
+                rgb(accent.get())
             }
         })
         .active(|style| style.opacity(0.75))
+        .child(
+            text(move || {
+                if pending_label.get() {
+                    "…"
+                } else if running_label.get() {
+                    "■"
+                } else {
+                    "▶"
+                }
+            })
+            .text_sm()
+            .text_color(move || rgb(on_accent.get())),
+        )
         .child(
             text(move || {
                 if pending_label.get() {
@@ -1620,7 +1907,9 @@ fn action_button_dynamic(
                     "启动电机"
                 }
             })
-            .text_color(rgb(0xffffff)),
+            .text_base()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(move || rgb(on_accent.get())),
         )
         .into_element()
 }
@@ -1634,21 +1923,38 @@ fn status_card(
     let card = reactive_color(dark.clone(), |palette| palette.card);
     let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
+    let success = reactive_color(dark.clone(), |palette| palette.success);
+    let subtle = reactive_color(dark.clone(), |palette| palette.subtle);
     view()
         .flex_1()
         .p_4()
-        .rounded(px(12.0))
+        .rounded(px(14.0))
         .bg(move || rgb(card.get()))
         .border_1()
         .border_color(move || rgb(card_border.get()))
-        .child(text(title).text_sm().text_color(move || rgb(muted.get())))
+        .flex_col()
+        .gap_2()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(view().size(px(7.0)).rounded_full().bg(move || {
+                    if active.get() {
+                        rgb(success.get())
+                    } else {
+                        rgb(subtle.get())
+                    }
+                }))
+                .child(text(title).text_sm().text_color(move || rgb(muted.get()))),
+        )
         .child(
             text(value)
-                .text_lg()
+                .text_xl()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || {
                     if active.get() {
-                        rgb(0x16a34a)
+                        rgb(success.get())
                     } else {
                         rgb(muted.get())
                     }
@@ -1672,11 +1978,15 @@ fn monitor_page(
     let card = reactive_color(dark.clone(), |palette| palette.card);
     let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
+    let subtle = reactive_color(dark.clone(), |palette| palette.subtle);
+    let accent = reactive_color(dark.clone(), |palette| palette.accent);
+    let on_accent = reactive_color(dark.clone(), |palette| palette.on_accent);
+    let accent_soft = reactive_color(dark.clone(), |palette| palette.accent_soft);
+    let accent_soft_text = reactive_color(dark.clone(), |palette| palette.accent_soft_text);
+    let success = reactive_color(dark.clone(), |palette| palette.success);
     let secondary_button = reactive_color(dark.clone(), |palette| palette.secondary_button);
     let secondary_button_text =
         reactive_color(dark.clone(), |palette| palette.secondary_button_text);
-    let secondary_button_hover =
-        reactive_color(dark.clone(), |palette| palette.secondary_button_hover);
     let canvas_bg = reactive_color(dark.clone(), |palette| palette.canvas);
     let grid = reactive_color(dark.clone(), |palette| palette.grid);
     scroll()
@@ -1684,15 +1994,16 @@ fn monitor_page(
         .child(
             view()
                 .flex_col()
-                .gap_4()
+                .gap_5()
                 .child(
                     view()
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap_4()
                         .child(
                             view()
-                                .child(text("实时波形").font_weight(FontWeight::SEMIBOLD))
+                                .child(text("实时波形").text_xl().font_weight(FontWeight::BOLD))
                                 .child(
                                     text("UVW 电流 / Id-Iq / Vd-Vq")
                                         .text_sm()
@@ -1704,12 +2015,12 @@ fn monitor_page(
                                 .on_press(toggle_sampling)
                                 .px_4()
                                 .py_2()
-                                .rounded(px(8.0))
+                                .rounded(px(10.0))
                                 .bg(move || {
                                     if sampling.get() {
-                                        rgb(secondary_button_hover.get())
+                                        rgb(secondary_button.get())
                                     } else {
-                                        rgb(0x2563eb)
+                                        rgb(accent.get())
                                     }
                                 })
                                 .active(|style| style.opacity(0.75))
@@ -1725,71 +2036,113 @@ fn monitor_page(
                                         if sampling.get() {
                                             rgb(secondary_button_text.get())
                                         } else {
-                                            rgb(0xffffff)
+                                            rgb(on_accent.get())
                                         }
-                                    }),
+                                    })
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM),
                                 ),
                         ),
                 )
                 .child(
-                    view().flex_row().gap_2().children(
-                        [MonitorTab::Uvw, MonitorTab::IdIq, MonitorTab::VdVq]
-                            .into_iter()
-                            .map({
-                                let tab = tab.clone();
-                                move |item| {
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .p_1()
+                        .rounded(px(11.0))
+                        .bg(move || rgb(secondary_button.get()))
+                        .children(
+                            [MonitorTab::Uvw, MonitorTab::IdIq, MonitorTab::VdVq]
+                                .into_iter()
+                                .map({
                                     let tab = tab.clone();
-                                    button()
-                                        .on_press(move || tab.set(item))
-                                        .px_4()
-                                        .py_2()
-                                        .rounded(px(8.0))
-                                        .bg(move || {
-                                            if tab.get() == item {
-                                                rgb(0xdbeafe)
-                                            } else {
-                                                rgb(secondary_button.get())
-                                            }
-                                        })
-                                        .active(|style| style.opacity(0.75))
-                                        .child(text(item.label()).text_sm().text_color(move || {
-                                            if tab.get() == item {
-                                                rgb(0x1d4ed8)
-                                            } else {
-                                                rgb(secondary_button_text.get())
-                                            }
-                                        }))
-                                }
-                            }),
-                    ),
+                                    let accent_soft = accent_soft.clone();
+                                    let accent_soft_text = accent_soft_text.clone();
+                                    let muted = muted.clone();
+                                    move |item| {
+                                        let tab = tab.clone();
+                                        let accent_soft = accent_soft.clone();
+                                        let accent_soft_text = accent_soft_text.clone();
+                                        let muted = muted.clone();
+                                        button()
+                                            .on_press(move || tab.set(item))
+                                            .px_4()
+                                            .py_2()
+                                            .rounded(px(8.0))
+                                            .bg(move || {
+                                                if tab.get() == item {
+                                                    rgb(accent_soft.get())
+                                                } else {
+                                                    rgba(0x00000000)
+                                                }
+                                            })
+                                            .active(|style| style.opacity(0.75))
+                                            .child(
+                                                text(item.label())
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || {
+                                                        if tab.get() == item {
+                                                            rgb(accent_soft_text.get())
+                                                        } else {
+                                                            rgb(muted.get())
+                                                        }
+                                                    }),
+                                            )
+                                    }
+                                }),
+                        ),
                 )
                 .child(
                     view()
-                        .p_4()
-                        .rounded(px(14.0))
+                        .p_5()
+                        .rounded(px(16.0))
                         .bg(move || rgb(card.get()))
                         .border_1()
                         .border_color(move || rgb(card_border.get()))
                         .flex_col()
-                        .gap_2()
+                        .gap_3()
                         .child(
                             view()
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
                                 .child(
-                                    text(move || tab.get().label()).font_weight(FontWeight::MEDIUM),
+                                    view()
+                                        .child(
+                                            text(move || tab.get().label())
+                                                .text_base()
+                                                .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .child(
+                                            text("幅值按当前窗口归一化")
+                                                .text_xs()
+                                                .text_color(move || rgb(subtle.get())),
+                                        ),
                                 )
                                 .child(
-                                    text(move || {
-                                        if connected.get() && sampling.get() {
-                                            format!("采样中 · {} 点窗口", window.get())
-                                        } else {
-                                            "等待采样".to_owned()
-                                        }
-                                    })
-                                    .text_sm()
-                                    .text_color(move || rgb(muted.get())),
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(view().size(px(7.0)).rounded_full().bg(move || {
+                                            if connected.get() && sampling.get() {
+                                                rgb(success.get())
+                                            } else {
+                                                rgb(subtle.get())
+                                            }
+                                        }))
+                                        .child(
+                                            text(move || {
+                                                if connected.get() && sampling.get() {
+                                                    format!("采样中 · {} 点窗口", window.get())
+                                                } else {
+                                                    "等待采样".to_owned()
+                                                }
+                                            })
+                                            .text_sm()
+                                            .text_color(move || rgb(muted.get())),
+                                        ),
                                 ),
                         )
                         .child(
@@ -1803,19 +2156,29 @@ fn monitor_page(
                                 let sampling = sampling.clone();
                                 let connected = connected.clone();
                                 let grid = grid.clone();
+                                let dark = dark.clone();
                                 move || {
                                     let w = width.get();
                                     let active = tab.get();
                                     let channels = active.channels();
+                                    let colors = channel_colors(dark.get());
                                     let mut painter = Painter::new()
                                         .stroke_color(rgb(grid.get()))
                                         .line_width(1.0);
                                     for row in 0..=4 {
-                                        let y = row as f32 * 40.0 + 5.0;
+                                        let y = row as f32 * 55.0;
                                         painter = painter
                                             .begin_path()
                                             .move_to(0.0, y)
                                             .line_to(w, y)
+                                            .stroke();
+                                    }
+                                    for column in 0..=6 {
+                                        let x = column as f32 / 6.0 * w;
+                                        painter = painter
+                                            .begin_path()
+                                            .move_to(x, 0.0)
+                                            .line_to(x, 220.0)
                                             .stroke();
                                     }
                                     if !connected.get() || !sampling.get() {
@@ -1827,7 +2190,7 @@ fn monitor_page(
                                         MonitorTab::VdVq => (Vec::new(), vd_vq.get()),
                                     };
                                     let visible = window.get() as usize;
-                                    let active_channels: Vec<usize> = CHANNEL_COLORS
+                                    let active_channels: Vec<usize> = colors
                                         .iter()
                                         .enumerate()
                                         .filter(|(index, _)| !channels[*index].is_empty())
@@ -1850,7 +2213,7 @@ fn monitor_page(
                                     let columns = w.max(2.0) as usize;
                                     for (position, index) in active_channels.into_iter().enumerate()
                                     {
-                                        let color = CHANNEL_COLORS[index];
+                                        let color = colors[index];
                                         let Some(values) = series.get(position) else {
                                             continue;
                                         };
@@ -1868,7 +2231,7 @@ fn monitor_page(
                                                 .round()
                                                 as usize;
                                             let normalized = (values[at] / extent).clamp(-1.0, 1.0);
-                                            let y = 85.0 - normalized * 75.0;
+                                            let y = 110.0 - normalized * 100.0;
                                             path = if column == 0 {
                                                 path.move_to(x, y)
                                             } else {
@@ -1880,9 +2243,11 @@ fn monitor_page(
                                     painter
                                 }
                             })
-                            .h(px(170.0))
-                            .rounded(px(10.0))
+                            .h(px(220.0))
+                            .rounded(px(12.0))
                             .bg(move || rgb(canvas_bg.get()))
+                            .border_1()
+                            .border_color(move || rgb(grid.get()))
                             .on_layout(move |frame: &Bounds<Points>| width.set(frame.size.width.0)),
                         )
                         .child({
@@ -1892,8 +2257,8 @@ fn monitor_page(
                             let id_iq = id_iq.clone();
                             let vd_vq = vd_vq.clone();
                             let window = window.clone();
-                            view().flex_row().gap_4().children(
-                                CHANNEL_COLORS
+                            view().flex_row().flex_wrap().gap_3().children(
+                                channel_colors(dark.get())
                                     .into_iter()
                                     .enumerate()
                                     .filter_map(|(index, color)| {
@@ -1941,22 +2306,43 @@ fn monitor_page(
 
 fn legend(label: &'static str, color: u32, dark: Memo<bool>, stats: WaveStats) -> impl IntoElement {
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
+    let subtle = reactive_color(dark.clone(), |palette| palette.subtle);
+    let canvas = reactive_color(dark.clone(), |palette| palette.canvas);
+    let border = reactive_color(dark, |palette| palette.card_border);
     view()
-        .flex_row()
-        .items_center()
+        .flex_1()
+        .flex_col()
         .gap_1()
-        .child(view().size(px(8.0)).rounded_full().bg(rgb(color)))
+        .p_3()
+        .rounded(px(10.0))
+        .bg(move || rgb(canvas.get()))
+        .border_1()
+        .border_color(move || rgb(border.get()))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(view().size(px(8.0)).rounded_full().bg(rgb(color)))
+                .child(text(label).text_xs().text_color(move || rgb(muted.get()))),
+        )
         .child(
             text(if stats.count == 0 {
-                label.to_owned()
+                "--".to_owned()
             } else {
-                format!(
-                    "{} 均值 {:.2} / {:.2}~{:.2}",
-                    label, stats.mean, stats.min, stats.max
-                )
+                format!("{:.2}", stats.mean)
+            })
+            .text_lg()
+            .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(
+            text(if stats.count == 0 {
+                "暂无采样".to_owned()
+            } else {
+                format!("范围 {:.2} ~ {:.2}", stats.min, stats.max)
             })
             .text_xs()
-            .text_color(move || rgb(muted.get())),
+            .text_color(move || rgb(subtle.get())),
         )
 }
 
@@ -1971,21 +2357,27 @@ fn log_page(
     clear_logs: impl Fn() + Clone + 'static,
 ) -> AnyElement {
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
+    let subtle = reactive_color(dark.clone(), |palette| palette.subtle);
+    let border = reactive_color(dark.clone(), |palette| palette.card_border);
+    let success = reactive_color(dark.clone(), |palette| palette.success);
+    let warning = reactive_color(dark.clone(), |palette| palette.warning);
+    let foreground = reactive_color(dark.clone(), |palette| palette.foreground);
     let log_background = reactive_color(dark.clone(), |palette| palette.log_background);
     scroll()
         .flex_1()
         .child(
             view()
                 .flex_col()
-                .gap_3()
+                .gap_5()
                 .child(
                     view()
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap_4()
                         .child(
                             view()
-                                .child(text("设备日志").font_weight(FontWeight::SEMIBOLD))
+                                .child(text("设备日志").text_xl().font_weight(FontWeight::BOLD))
                                 .child(
                                     text("pipe0 UTF-8 字节流，按换行重组")
                                         .text_sm()
@@ -1995,6 +2387,8 @@ fn log_page(
                         .child(
                             view()
                                 .flex_row()
+                                .flex_wrap()
+                                .items_center()
                                 .gap_2()
                                 .child(small_action(
                                     if paused.get() { "继续" } else { "暂停" },
@@ -2017,6 +2411,11 @@ fn log_page(
                                     },
                                     dark.clone(),
                                 ))
+                                .child(
+                                    text(move || format!("{:.0}%", font_scale.get() * 100.0))
+                                        .text_xs()
+                                        .text_color(move || rgb(subtle.get())),
+                                )
                                 .child(small_action(
                                     "-",
                                     {
@@ -2051,24 +2450,55 @@ fn log_page(
                 .child(
                     view()
                         .flex_col()
-                        .p_4()
-                        .min_h(px(260.0))
-                        .rounded(px(12.0))
+                        .min_h(px(320.0))
+                        .rounded(px(16.0))
+                        .overflow_hidden()
                         .bg(move || rgb(log_background.get()))
-                        .children(logs.get().into_iter().map(|line| {
-                            log_view::log_line_element(&line, timestamp.get(), font_scale.get())
-                        })),
-                )
-                .child(
-                    text(move || {
-                        if paused.get() {
-                            "日志已暂停"
-                        } else {
-                            "日志实时显示"
-                        }
-                    })
-                    .text_sm()
-                    .text_color(move || rgb(muted.get())),
+                        .border_1()
+                        .border_color(move || rgb(border.get()))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .px_4()
+                                .py_2()
+                                .bg(move || rgb(foreground.get()).opacity(0.06))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(view().size(px(7.0)).rounded_full().bg(move || {
+                                            if paused.get() {
+                                                rgb(warning.get())
+                                            } else {
+                                                rgb(success.get())
+                                            }
+                                        }))
+                                        .child(
+                                            text(move || {
+                                                if paused.get() {
+                                                    "已暂停"
+                                                } else {
+                                                    "日志实时显示"
+                                                }
+                                            })
+                                            .text_xs()
+                                            .text_color(move || rgb(muted.get())),
+                                        ),
+                                )
+                                .child(
+                                    text(move || format!("{} 行", logs.get().len()))
+                                        .text_xs()
+                                        .text_color(move || rgb(subtle.get())),
+                                ),
+                        )
+                        .child(view().flex_col().gap_1().p_4().children(
+                            logs.get().into_iter().map(|line| {
+                                log_view::log_line_element(&line, timestamp.get(), font_scale.get())
+                            }),
+                        )),
                 ),
         )
         .into_element()
@@ -2085,7 +2515,7 @@ fn small_action(
         .on_press(move || on_press())
         .px_3()
         .py_2()
-        .rounded(px(7.0))
+        .rounded(px(8.0))
         .bg(move || rgb(button_bg.get()))
         .active(|style| style.opacity(0.7))
         .child(
@@ -2107,9 +2537,9 @@ fn settings_page(
     toggle_sampling: impl Fn() + Clone + 'static,
 ) -> AnyElement {
     let dark = computed(move || theme_test::use_dark(nsh_core::element::dark(), theme_mode.get()));
-    let card = reactive_color(dark.clone(), |palette| palette.card);
-    let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
+    let accent = reactive_color(dark.clone(), |palette| palette.accent);
+    let on_accent = reactive_color(dark.clone(), |palette| palette.on_accent);
     let secondary_button = reactive_color(dark.clone(), |palette| palette.secondary_button);
     let secondary_button_text =
         reactive_color(dark.clone(), |palette| palette.secondary_button_text);
@@ -2141,86 +2571,125 @@ fn settings_page(
                 .gap_4()
                 .child(
                     view()
-                        .p_5()
-                        .rounded(px(14.0))
-                        .bg(move || rgb(card.get()))
-                        .border_1()
-                        .border_color(move || rgb(card_border.get()))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
+                        .child(text("偏好设置").text_xl().font_weight(FontWeight::BOLD))
                         .child(
-                            view()
-                                .child(text("界面主题").font_weight(FontWeight::MEDIUM))
-                                .child(
-                                    text(move || {
-                                        format!(
-                                            "当前：{}",
-                                            match theme_mode.get() {
-                                                config::ThemeMode::System => "跟随系统",
-                                                config::ThemeMode::Light => "浅色",
-                                                config::ThemeMode::Dark => "深色",
-                                            }
-                                        )
-                                    })
-                                    .text_sm()
-                                    .text_color(move || rgb(muted.get())),
-                                ),
-                        )
-                        .child(
-                            view().flex_row().gap_1().children(
-                                [
-                                    (config::ThemeMode::System, "系统"),
-                                    (config::ThemeMode::Light, "浅色"),
-                                    (config::ThemeMode::Dark, "深色"),
-                                ]
-                                .into_iter()
-                                .map({
-                                    let theme_mode = theme_mode.clone();
-                                    let save_settings = save_settings.clone();
-                                    move |(mode, label)| {
-                                        let theme_mode = theme_mode.clone();
-                                        let save_settings = save_settings.clone();
-                                        button()
-                                            .on_press(move || {
-                                                theme_mode.set(mode);
-                                                save_settings();
-                                            })
-                                            .px_3()
-                                            .py_2()
-                                            .rounded(px(7.0))
-                                            .bg({
-                                                let theme_mode = theme_mode.clone();
-                                                move || {
-                                                    if theme_mode.get() == mode {
-                                                        rgb(0x2563eb)
-                                                    } else {
-                                                        rgb(secondary_button.get())
-                                                    }
-                                                }
-                                            })
-                                            .child(text(label).text_sm().text_color({
-                                                let theme_mode = theme_mode.clone();
-                                                move || {
-                                                    if theme_mode.get() == mode {
-                                                        rgb(0xffffff)
-                                                    } else {
-                                                        rgb(secondary_button_text.get())
-                                                    }
-                                                }
-                                            }))
-                                    }
-                                }),
-                            ),
+                            text("外观、采样与串口通信参数")
+                                .text_sm()
+                                .text_color(move || rgb(muted.get())),
                         ),
                 )
                 .child(
-                    view()
-                        .p_5()
-                        .rounded(px(14.0))
-                        .bg(move || rgb(card.get()))
-                        .border_1()
-                        .border_color(move || rgb(card_border.get()))
+                    text("外观")
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || rgb(muted.get())),
+                )
+                .child(
+                    card_surface(dark.clone())
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_3()
+                                .child(icon_tile("◐", dark.clone()))
+                                .child(
+                                    view()
+                                        .child(text("界面主题").font_weight(FontWeight::SEMIBOLD))
+                                        .child(
+                                            text(move || {
+                                                format!(
+                                                    "当前：{}",
+                                                    match theme_mode.get() {
+                                                        config::ThemeMode::System => "跟随系统",
+                                                        config::ThemeMode::Light => "浅色",
+                                                        config::ThemeMode::Dark => "深色",
+                                                    }
+                                                )
+                                            })
+                                            .text_sm()
+                                            .text_color(move || rgb(muted.get())),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap_1()
+                                .p_1()
+                                .rounded(px(10.0))
+                                .bg(move || rgb(secondary_button.get()))
+                                .children(
+                                    [
+                                        (config::ThemeMode::System, "系统"),
+                                        (config::ThemeMode::Light, "浅色"),
+                                        (config::ThemeMode::Dark, "深色"),
+                                    ]
+                                    .into_iter()
+                                    .map({
+                                        let theme_mode = theme_mode.clone();
+                                        let save_settings = save_settings.clone();
+                                        let accent = accent.clone();
+                                        let on_accent = on_accent.clone();
+                                        let secondary_button = secondary_button.clone();
+                                        let secondary_button_text = secondary_button_text.clone();
+                                        move |(mode, label)| {
+                                            let theme_mode = theme_mode.clone();
+                                            let save_settings = save_settings.clone();
+                                            let accent = accent.clone();
+                                            let on_accent = on_accent.clone();
+                                            let secondary_button = secondary_button.clone();
+                                            let secondary_button_text =
+                                                secondary_button_text.clone();
+                                            button()
+                                                .on_press(move || {
+                                                    theme_mode.set(mode);
+                                                    save_settings();
+                                                })
+                                                .px_3()
+                                                .py_1()
+                                                .rounded(px(8.0))
+                                                .bg({
+                                                    let theme_mode = theme_mode.clone();
+                                                    let accent = accent.clone();
+                                                    let secondary_button = secondary_button.clone();
+                                                    move || {
+                                                        if theme_mode.get() == mode {
+                                                            rgb(accent.get())
+                                                        } else {
+                                                            rgb(secondary_button.get())
+                                                        }
+                                                    }
+                                                })
+                                                .child(text(label).text_sm().text_color({
+                                                    let theme_mode = theme_mode.clone();
+                                                    let on_accent = on_accent.clone();
+                                                    let secondary_button_text =
+                                                        secondary_button_text.clone();
+                                                    move || {
+                                                        if theme_mode.get() == mode {
+                                                            rgb(on_accent.get())
+                                                        } else {
+                                                            rgb(secondary_button_text.get())
+                                                        }
+                                                    }
+                                                }))
+                                        }
+                                    }),
+                                ),
+                        ),
+                )
+                .child(
+                    text("采样与波形")
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || rgb(muted.get())),
+                )
+                .child(
+                    card_surface(dark.clone())
                         .flex_col()
                         .gap_3()
                         .child(
@@ -2228,30 +2697,31 @@ fn settings_page(
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
-                                .child(text("波形窗口").font_weight(FontWeight::MEDIUM))
+                                .child(text("波形窗口").font_weight(FontWeight::SEMIBOLD))
                                 .child(
                                     text(move || format!("{} 点", window.get()))
                                         .text_lg()
-                                        .text_color(rgb(0x2563eb)),
+                                        .text_color(move || rgb(accent.get())),
                                 ),
                         )
-                        .child(
-                            nsh_base::slider()
-                                .value(move || {
-                                    Some(nsh_base::SliderValue::Single(window.get() as f64))
-                                })
-                                .min(config::SAMPLE_WINDOW_MIN as f64)
-                                .max(config::SAMPLE_WINDOW_MAX as f64)
-                                .step(100.0)
-                                .on_change({
-                                    let window = window.clone();
-                                    let save_settings = save_settings.clone();
-                                    move |value: &nsh_base::SliderValue| {
-                                        window.set(value.start() as u32);
-                                        save_settings();
-                                    }
-                                }),
-                        )
+                        .child(value_slider(
+                            {
+                                let window = window.clone();
+                                move || window.get() as f64
+                            },
+                            config::SAMPLE_WINDOW_MIN as f64,
+                            config::SAMPLE_WINDOW_MAX as f64,
+                            100.0,
+                            dark.clone(),
+                            {
+                                let window = window.clone();
+                                let save_settings = save_settings.clone();
+                                move |value| {
+                                    window.set(value as u32);
+                                    save_settings();
+                                }
+                            },
+                        ))
                         .child(
                             text("设置监控页显示的历史采样点数，采样缓存按此上限滚动。")
                                 .text_sm()
@@ -2259,66 +2729,7 @@ fn settings_page(
                         ),
                 )
                 .child(
-                    view()
-                        .p_5()
-                        .rounded(px(14.0))
-                        .bg(move || rgb(card.get()))
-                        .border_1()
-                        .border_color(move || rgb(card_border.get()))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            view()
-                                .child(text("串口波特率").font_weight(FontWeight::MEDIUM))
-                                .child(
-                                    text(move || format!("当前 {}", baud.get()))
-                                        .text_sm()
-                                        .text_color(move || rgb(muted.get())),
-                                ),
-                        )
-                        .child(view().flex_row().gap_1().children(
-                            config::BAUD_RATES.into_iter().map({
-                                let baud = baud.clone();
-                                let save_settings = save_settings.clone();
-                                move |rate| {
-                                    let baud = baud.clone();
-                                    let save_settings = save_settings.clone();
-                                    button()
-                                        .on_press(move || {
-                                            baud.set(rate);
-                                            save_settings();
-                                        })
-                                        .px_2()
-                                        .py_1()
-                                        .rounded(px(6.0))
-                                        .bg(move || {
-                                            if baud.get() == rate {
-                                                rgb(0x2563eb)
-                                            } else {
-                                                rgb(secondary_button.get())
-                                            }
-                                        })
-                                        .child(text(format!("{rate}")).text_xs().text_color(
-                                            move || {
-                                                if baud.get() == rate {
-                                                    rgb(0xffffff)
-                                                } else {
-                                                    rgb(secondary_button_text.get())
-                                                }
-                                            },
-                                        ))
-                                }
-                            }),
-                        )),
-                )
-                .child(
-                    view()
-                        .p_5()
-                        .rounded(px(14.0))
-                        .bg(move || rgb(card.get()))
-                        .border_1()
-                        .border_color(move || rgb(card_border.get()))
+                    card_surface(dark.clone())
                         .flex_col()
                         .gap_3()
                         .child(
@@ -2326,36 +2737,34 @@ fn settings_page(
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
-                                .child(text("默认转速").font_weight(FontWeight::MEDIUM))
+                                .child(text("默认转速").font_weight(FontWeight::SEMIBOLD))
                                 .child(
                                     text(move || format!("{} rpm", speed.get() as u32))
                                         .text_lg()
-                                        .text_color(rgb(0x2563eb)),
+                                        .text_color(move || rgb(accent.get())),
                                 ),
                         )
-                        .child(
-                            nsh_base::slider()
-                                .value(move || Some(nsh_base::SliderValue::Single(speed.get())))
-                                .min(config::SPEED_MIN)
-                                .max(config::SPEED_MAX)
-                                .step(config::SPEED_STEP)
-                                .on_change({
-                                    let speed = speed.clone();
-                                    let save_settings = save_settings.clone();
-                                    move |value: &nsh_base::SliderValue| {
-                                        speed.set(value.start());
-                                        save_settings();
-                                    }
-                                }),
-                        ),
+                        .child(value_slider(
+                            {
+                                let speed = speed.clone();
+                                move || speed.get()
+                            },
+                            config::SPEED_MIN,
+                            config::SPEED_MAX,
+                            config::SPEED_STEP,
+                            dark.clone(),
+                            {
+                                let speed = speed.clone();
+                                let save_settings = save_settings.clone();
+                                move |value| {
+                                    speed.set(value);
+                                    save_settings();
+                                }
+                            },
+                        )),
                 )
                 .child(
-                    view()
-                        .p_5()
-                        .rounded(px(14.0))
-                        .bg(move || rgb(card.get()))
-                        .border_1()
-                        .border_color(move || rgb(card_border.get()))
+                    card_surface(dark.clone())
                         .flex_col()
                         .gap_3()
                         .child(
@@ -2363,30 +2772,31 @@ fn settings_page(
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
-                                .child(text("UVW 采样增益").font_weight(FontWeight::MEDIUM))
+                                .child(text("UVW 采样增益").font_weight(FontWeight::SEMIBOLD))
                                 .child(
                                     text(move || format!("{:.3} V/A", uvw_gain.get()))
                                         .text_lg()
-                                        .text_color(rgb(0x2563eb)),
+                                        .text_color(move || rgb(accent.get())),
                                 ),
                         )
-                        .child(
-                            nsh_base::slider()
-                                .value(move || {
-                                    Some(nsh_base::SliderValue::Single(uvw_gain.get() as f64))
-                                })
-                                .min(0.02)
-                                .max(1.0)
-                                .step(0.01)
-                                .on_change({
-                                    let uvw_gain = uvw_gain.clone();
-                                    let save_settings = save_settings.clone();
-                                    move |value: &nsh_base::SliderValue| {
-                                        uvw_gain.set(value.start() as f32);
-                                        save_settings();
-                                    }
-                                }),
-                        )
+                        .child(value_slider(
+                            {
+                                let uvw_gain = uvw_gain.clone();
+                                move || uvw_gain.get() as f64
+                            },
+                            0.02,
+                            1.0,
+                            0.01,
+                            dark.clone(),
+                            {
+                                let uvw_gain = uvw_gain.clone();
+                                let save_settings = save_settings.clone();
+                                move |value| {
+                                    uvw_gain.set(value as f32);
+                                    save_settings();
+                                }
+                            },
+                        ))
                         .child(
                             text("把 ADC 原始值换算为电流：raw / 4096 × 3.3 / 增益。")
                                 .text_sm()
@@ -2394,18 +2804,14 @@ fn settings_page(
                         ),
                 )
                 .child(
-                    view()
-                        .p_5()
-                        .rounded(px(14.0))
-                        .bg(move || rgb(card.get()))
-                        .border_1()
-                        .border_color(move || rgb(card_border.get()))
+                    card_surface(dark.clone())
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap_4()
                         .child(
                             view()
-                                .child(text("采样开关").font_weight(FontWeight::MEDIUM))
+                                .child(text("采样开关").font_weight(FontWeight::SEMIBOLD))
                                 .child(
                                     text(move || {
                                         if connected.get() {
@@ -2423,7 +2829,7 @@ fn settings_page(
                                 .on_press(toggle_sampling)
                                 .px_4()
                                 .py_2()
-                                .rounded(px(8.0))
+                                .rounded(px(9.0))
                                 .bg(move || rgb(secondary_button.get()))
                                 .active(|style| style.opacity(0.75))
                                 .child(
@@ -2431,6 +2837,71 @@ fn settings_page(
                                         .text_color(move || rgb(secondary_button_text.get())),
                                 ),
                         ),
+                )
+                .child(
+                    text("通信")
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || rgb(muted.get())),
+                )
+                .child(
+                    card_surface(dark.clone())
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(text("串口波特率").font_weight(FontWeight::SEMIBOLD))
+                                .child(
+                                    text(move || format!("当前 {}", baud.get()))
+                                        .text_sm()
+                                        .text_color(move || rgb(muted.get())),
+                                ),
+                        )
+                        .child(view().flex_row().flex_wrap().gap_2().children(
+                            config::BAUD_RATES.into_iter().map({
+                                let baud = baud.clone();
+                                let save_settings = save_settings.clone();
+                                let accent = accent.clone();
+                                let on_accent = on_accent.clone();
+                                let secondary_button = secondary_button.clone();
+                                let secondary_button_text = secondary_button_text.clone();
+                                move |rate| {
+                                    let baud = baud.clone();
+                                    let save_settings = save_settings.clone();
+                                    let accent = accent.clone();
+                                    let on_accent = on_accent.clone();
+                                    let secondary_button = secondary_button.clone();
+                                    let secondary_button_text = secondary_button_text.clone();
+                                    button()
+                                        .on_press(move || {
+                                            baud.set(rate);
+                                            save_settings();
+                                        })
+                                        .px_3()
+                                        .py_1()
+                                        .rounded(px(8.0))
+                                        .bg(move || {
+                                            if baud.get() == rate {
+                                                rgb(accent.get())
+                                            } else {
+                                                rgb(secondary_button.get())
+                                            }
+                                        })
+                                        .child(text(format!("{rate}")).text_sm().text_color(
+                                            move || {
+                                                if baud.get() == rate {
+                                                    rgb(on_accent.get())
+                                                } else {
+                                                    rgb(secondary_button_text.get())
+                                                }
+                                            },
+                                        ))
+                                }
+                            }),
+                        )),
                 )
                 .child(info_card(
                     "当前配置",
@@ -2461,23 +2932,20 @@ fn info_card(
 ) -> AnyElement {
     let card = reactive_color(dark.clone(), |palette| palette.card);
     let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
-    let muted = reactive_color(dark.clone(), |palette| palette.muted);
     view()
         .flex_col()
-        .gap_2()
-        .p_4()
-        .rounded(px(12.0))
+        .gap_1()
+        .p_5()
+        .rounded(px(16.0))
         .bg(move || rgb(card.get()))
         .border_1()
         .border_color(move || rgb(card_border.get()))
-        .child(text(title).font_weight(FontWeight::SEMIBOLD))
-        .children(rows.into_iter().map(|(label, value)| {
-            view()
-                .flex_row()
-                .justify_between()
-                .child(text(label).text_sm().text_color(move || rgb(muted.get())))
-                .child(text(value).text_sm())
-        }))
+        .child(text(title).text_base().font_weight(FontWeight::SEMIBOLD))
+        .child(view().h(px(6.0)))
+        .children(
+            rows.into_iter()
+                .map(|(label, value)| kv_row(label, value, dark.clone())),
+        )
         .into_element()
 }
 
