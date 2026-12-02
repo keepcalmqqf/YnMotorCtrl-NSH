@@ -87,7 +87,7 @@ pub fn App() -> impl IntoElement {
     let page = signal(Page::Device);
     let connected = signal(false);
     let scanning = signal(false);
-    let port_path = signal("/dev/cu.usbmodem-YNM01".to_owned());
+    let port_path = signal(default_port_path().to_owned());
     let devices_scanned = signal(false);
     let sampling = signal(false);
     let motor_running = signal(false);
@@ -558,10 +558,7 @@ fn device_page(
     disconnect: impl Fn() + Clone + 'static,
     scan: impl Fn() + Clone + 'static,
 ) -> AnyElement {
-    let devices = [
-        ("/dev/cu.usbmodem-YNM01", "YnMotorCtrl", "USB Serial Device"),
-        ("/dev/cu.usbserial-YNM02", "YnMotorCtrl Backup", "USB Serial Device"),
-    ];
+    let devices = device_entries();
     scroll().flex_1().child(
         view()
             .flex_col()
@@ -685,6 +682,42 @@ fn device_page(
                 ],
             )),
     ).into_element()
+}
+
+#[cfg(unix)]
+fn default_port_path() -> &'static str {
+    "/dev/cu.usbmodem-YNM01"
+}
+
+#[cfg(windows)]
+fn default_port_path() -> &'static str {
+    "127.0.0.1:8765"
+}
+
+#[cfg(not(any(unix, windows)))]
+fn default_port_path() -> &'static str {
+    ""
+}
+
+#[cfg(unix)]
+fn device_entries() -> [(&'static str, &'static str, &'static str); 2] {
+    [
+        ("/dev/cu.usbmodem-YNM01", "YnMotorCtrl", "USB Serial Device"),
+        ("/dev/cu.usbserial-YNM02", "YnMotorCtrl Backup", "USB Serial Device"),
+    ]
+}
+
+#[cfg(windows)]
+fn device_entries() -> [(&'static str, &'static str, &'static str); 2] {
+    [
+        ("127.0.0.1:8765", "YnMotorCtrl", "本机串口桥接服务"),
+        ("127.0.0.1:8766", "YnMotorCtrl Backup", "本机串口桥接服务"),
+    ]
+}
+
+#[cfg(not(any(unix, windows)))]
+fn device_entries() -> [(&'static str, &'static str, &'static str); 0] {
+    []
 }
 
 fn device_card(

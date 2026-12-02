@@ -1,12 +1,20 @@
 use std::io::{BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+#[cfg(windows)]
+use std::net::TcpStream;
+
+#[cfg(unix)]
+type BridgeStream = UnixStream;
+#[cfg(windows)]
+type BridgeStream = TcpStream;
+
 #[derive(Clone)]
 pub struct SerialTransportHandle {
-    state: Arc<Mutex<Option<UnixStream>>>,
+    state: Arc<Mutex<Option<BridgeStream>>>,
     id: u64,
 }
 
@@ -55,15 +63,41 @@ impl SerialTransportHandle {
 }
 
 pub fn open(path: &str, _baud: u32) -> Result<SerialTransportHandle, String> {
-    if !Path::new(path).exists() {
-        return Err(format!("串口不存在：{}", path));
+    let stream = connect(path).map_err(|error| error.to_string())?;
+    Ok(SerialTransportHandle {
+        state: Arc::new(Mutex::new(Some(stream))),
+        id: next_id(),
+    })
+}
+
+#[cfg(unix)]
+fn connect(path: &str) -> std::io::Result<BridgeStream> {
+    if !std::path::Path::new(path).exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("串口不存在：{path}"),
+        ));
     }
     UnixStream::connect(path)
-        .map(|stream| SerialTransportHandle {
-            state: Arc::new(Mutex::new(Some(stream))),
-            id: next_id(),
-        })
-        .map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn connect(path: &str) -> std::io::Result<BridgeStream> {
+    if path.starts_with("COM") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Windows 请使用本机串口桥接服务的 TCP 地址，例如 127.0.0.1:8765",
+        ));
+    }
+    TcpStream::connect(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn connect(path: &str) -> std::io::Result<BridgeStream> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!("此平台不支持串口桥接：{path}"),
+    ))
 }
 
 fn next_id() -> u64 {
