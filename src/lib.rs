@@ -87,6 +87,8 @@ pub fn App() -> impl IntoElement {
     let page = signal(Page::Device);
     let connected = signal(false);
     let scanning = signal(false);
+    let port_path = signal("/dev/cu.usbmodem-YNM01".to_owned());
+    let devices_scanned = signal(false);
     let sampling = signal(false);
     let motor_running = signal(false);
     let logs_paused = signal(false);
@@ -118,12 +120,15 @@ pub fn App() -> impl IntoElement {
         let logs = logs.clone();
         let transport = transport.clone();
         let protocol = protocol.clone();
+        let logs_paused = logs_paused.clone();
         let uvw = uvw.clone();
         let id_iq = id_iq.clone();
         let vd_vq = vd_vq.clone();
+        let port_path = port_path.clone();
+        let baud = baud.clone();
         move || {
-            let port_path = "/dev/cu.usbmodem-YNM01";
-            match transport::open(port_path, 115_200) {
+            let port_path = port_path.get();
+            match transport::open(&port_path, baud.get()) {
                 Ok(handle) => {
                     let log_sink = logs.clone();
                     let protocol_reader = protocol.clone();
@@ -134,7 +139,15 @@ pub fn App() -> impl IntoElement {
                         for event in events {
                             match event {
                                 protocol::ProtocolEvent::Log(line) => {
-                                    log_sink.update(|items| items.push(line));
+                                    if !logs_paused.get() {
+                                        log_sink.update(|items| {
+                                            items.push(line);
+                                            if items.len() > 5000 {
+                                                let excess = items.len() - 5000;
+                                                items.drain(0..excess);
+                                            }
+                                        });
+                                    }
                                 }
                                 protocol::ProtocolEvent::Sample(kind, values) => match kind {
                                     SampleKind::Uvw => {
@@ -200,14 +213,17 @@ pub fn App() -> impl IntoElement {
     let scan = {
         let scanning = scanning.clone();
         let message = message.clone();
+        let devices_scanned = devices_scanned.clone();
         move || {
             scanning.set(true);
             message.set("正在扫描串口设备…".to_owned());
             set_timeout(Duration::from_millis(400), {
                 let scanning = scanning.clone();
                 let message = message.clone();
+                let devices_scanned = devices_scanned.clone();
                 move || {
                     scanning.set(false);
+                    devices_scanned.set(true);
                     message.set("发现 1 个设备：YnMotorCtrl".to_owned());
                 }
             });
@@ -290,6 +306,8 @@ pub fn App() -> impl IntoElement {
         let page = page.clone();
         let connected = connected.clone();
         let scanning = scanning.clone();
+        let port_path = port_path.clone();
+        let devices_scanned = devices_scanned.clone();
         let sampling = sampling.clone();
         let motor_running = motor_running.clone();
         let logs_paused = logs_paused.clone();
@@ -327,12 +345,37 @@ pub fn App() -> impl IntoElement {
                             message.clone(),
                             dark.clone(),
                         ))
-                        .child(view().flex_1().p_5().child({
-                            let selected = page.get();
-                            match selected {
+                        .child(view().flex_1().p_5().child(dynamic({
+                            let page = page.clone();
+                            let connected = connected.clone();
+                            let scanning = scanning.clone();
+                            let port_path = port_path.clone();
+                            let devices_scanned = devices_scanned.clone();
+                            let baud = baud.clone();
+                            let connect = connect.clone();
+                            let disconnect = disconnect.clone();
+                            let scan = scan.clone();
+                            let motor_running = motor_running.clone();
+                            let speed = speed.clone();
+                            let start_stop_motor = start_stop_motor.clone();
+                            let sampling = sampling.clone();
+                            let sample_window = sample_window.clone();
+                            let tick = tick.clone();
+                            let uvw = uvw.clone();
+                            let id_iq = id_iq.clone();
+                            let vd_vq = vd_vq.clone();
+                            let toggle_sampling = toggle_sampling.clone();
+                            let logs = logs.clone();
+                            let logs_paused = logs_paused.clone();
+                            let toggle_logs = toggle_logs.clone();
+                            let clear_logs = clear_logs.clone();
+                            let dark = dark.clone();
+                            move || match page.get() {
                                 Page::Device => device_page(
                                     connected.clone(),
                                     scanning.clone(),
+                                    port_path.clone(),
+                                    devices_scanned.clone(),
                                     baud.clone(),
                                     connect.clone(),
                                     disconnect.clone(),
@@ -364,9 +407,11 @@ pub fn App() -> impl IntoElement {
                                     dark.clone(),
                                     baud.clone(),
                                     sample_window.clone(),
+                                    connected.clone(),
+                                    toggle_sampling.clone(),
                                 ).into_element(),
                             }
-                        })),
+                        }))),
                 )
         }
     })
@@ -506,11 +551,17 @@ fn small_badge(
 fn device_page(
     connected: Signal<bool>,
     scanning: Signal<bool>,
+    port_path: Signal<String>,
+    devices_scanned: Signal<bool>,
     baud: Signal<u32>,
     connect: impl Fn() + Clone + 'static,
     disconnect: impl Fn() + Clone + 'static,
     scan: impl Fn() + Clone + 'static,
 ) -> AnyElement {
+    let devices = [
+        ("/dev/cu.usbmodem-YNM01", "YnMotorCtrl", "USB Serial Device"),
+        ("/dev/cu.usbserial-YNM02", "YnMotorCtrl Backup", "USB Serial Device"),
+    ];
     scroll().flex_1().child(
         view()
             .flex_col()
@@ -523,6 +574,7 @@ fn device_page(
                     .child(
                         view()
                             .child(text("串口设备").text_lg().font_weight(FontWeight::SEMIBOLD))
+                            .child(text(move || if devices_scanned.get() { "扫描完成" } else { "尚未扫描" }).text_xs().text_color(rgb(0x94a3b8)))
                             .child(text("默认 115200-8-N-1，无流控").text_sm().text_color(rgb(0x64748b))),
                     )
                     .child(
@@ -536,14 +588,68 @@ fn device_page(
                             .child(text(move || if scanning.get() { "扫描中…" } else { "扫描设备" })),
                     ),
             )
-            .child(device_card(
-                "YnMotorCtrl",
-                "/dev/cu.usbmodem-YNM01",
-                "USB Serial Device",
-                connected.clone(),
-                connect.clone(),
-                disconnect.clone(),
-            ))
+            .child(
+                view()
+                    .flex_col()
+                    .gap_2()
+                    .children(devices.into_iter().map({
+                        let connected = connected.clone();
+                        let port_path = port_path.clone();
+                        let connect = connect.clone();
+                        let disconnect = disconnect.clone();
+                        move |(path, name, description)| {
+                            let card = device_card(
+                                name,
+                                path,
+                                description,
+                                connected.clone(),
+                                connect.clone(),
+                                disconnect.clone(),
+                            );
+                            view()
+                                .flex_col()
+                                .gap_1()
+                                .child(card)
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(text({
+                                    let port_path = port_path.clone();
+                                    let path = path.to_owned();
+                                    move || if port_path.get() == path { "已选择" } else { "点击选择" }
+                                }).text_sm())
+                                        .child(button()
+                                            .on_press({
+                                                let port_path = port_path.clone();
+                                                let path = path.to_owned();
+                                                move || port_path.set(path.clone())
+                                            })
+                                            .px_3()
+                                            .py_1()
+                                            .rounded(px(6.0))
+                                            .bg({
+                                        let port_path = port_path.clone();
+                                        let path = path.to_owned();
+                                        move || if port_path.get() == path { rgb(0x2563eb) } else { rgb(0xe2e8f0) }
+                                    })
+                                            .child(text({
+                                            let port_path = port_path.clone();
+                                            let path = path.to_owned();
+                                            move || if port_path.get() == path { "当前设备" } else { "选择设备" }
+                                        })
+                                                .text_sm()
+                                                .text_color({
+                                            let port_path = port_path.clone();
+                                            let path = path.to_owned();
+                                            move || if port_path.get() == path { rgb(0xffffff) } else { rgb(0x334155) }
+                                        }))),
+                                )
+                                .into_element()
+                        }
+                    })),
+            )
             .child(
                 view()
                     .flex_row()
@@ -681,11 +787,7 @@ fn control_page(
                 view()
                     .flex_row()
                     .gap_3()
-                    .child(action_button(
-                        if running.get() { "停止电机" } else { "启动电机" },
-                        true,
-                        start_stop.clone(),
-                    ))
+                    .child(action_button_dynamic(running.clone(), start_stop.clone()))
                     .child(status_card("电机状态", move || {
                         if running.get() { "运行中" } else { "已停止" }
                     }, running))
@@ -696,19 +798,20 @@ fn control_page(
     ).into_element()
 }
 
-fn action_button(
-    label: &'static str,
-    primary: bool,
+fn action_button_dynamic(
+    running: Signal<bool>,
     on_press: impl Fn() + Clone + 'static,
-) -> impl IntoElement {
+) -> AnyElement {
     button()
         .on_press(move || on_press())
         .px_5()
         .py_3()
         .rounded(px(9.0))
-        .bg(move || if primary { rgb(0x2563eb) } else { rgb(0xe2e8f0) })
+        .bg(move || if running.get() { rgb(0xf97316) } else { rgb(0x2563eb) })
         .active(|style| style.opacity(0.75))
-        .child(text(label).text_color(move || if primary { rgb(0xffffff) } else { rgb(0x334155) }))
+        .child(text(move || if running.get() { "停止电机" } else { "启动电机" })
+            .text_color(rgb(0xffffff)))
+        .into_element()
 }
 
 fn status_card(
@@ -989,7 +1092,13 @@ fn small_action(label: &'static str, on_press: impl Fn() + Clone + 'static) -> i
         .child(text(label).text_sm())
 }
 
-fn settings_page(dark: Signal<bool>, baud: Signal<u32>, window: Signal<u32>) -> AnyElement {
+fn settings_page(
+    dark: Signal<bool>,
+    baud: Signal<u32>,
+    window: Signal<u32>,
+    connected: Signal<bool>,
+    toggle_sampling: impl Fn() + Clone + 'static,
+) -> AnyElement {
     scroll().flex_1().child(
         view()
             .flex_col()
@@ -1014,6 +1123,70 @@ fn settings_page(dark: Signal<bool>, baud: Signal<u32>, window: Signal<u32>) -> 
                         move |value: &bool| dark.set(*value)
                     })),
             )
+            .child(
+                view()
+                    .p_5()
+                    .rounded(px(14.0))
+                    .bg(white())
+                    .border_1()
+                    .border_color(rgb(0xe2e8f0))
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(text("波形窗口").font_weight(FontWeight::MEDIUM))
+                            .child(text(move || format!("{} 点", window.get())).text_lg().text_color(rgb(0x2563eb))),
+                    )
+                    .child(nsh_base::slider().value(move || Some(nsh_base::SliderValue::Single(window.get() as f64))).min(200.0).max(2000.0).step(100.0).on_change({
+                        let window = window.clone();
+                        move |value: &nsh_base::SliderValue| window.set(value.start() as u32)
+                    }))
+                    .child(text("设置监控页默认显示的历史采样点数。").text_sm().text_color(rgb(0x64748b))),
+            )
+            .child(
+                view()
+                    .p_5()
+                    .rounded(px(14.0))
+                    .bg(white())
+                    .border_1()
+                    .border_color(rgb(0xe2e8f0))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        view()
+                            .child(text("串口波特率").font_weight(FontWeight::MEDIUM))
+                            .child(text(move || format!("当前 {}", baud.get())).text_sm().text_color(rgb(0x64748b))),
+                    )
+                    .child(text("在设备页选择后生效").text_sm().text_color(rgb(0x64748b))),
+            )
+            .child(
+                view()
+                    .p_5()
+                    .rounded(px(14.0))
+                    .bg(white())
+                    .border_1()
+                    .border_color(rgb(0xe2e8f0))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        view()
+                            .child(text("采样开关").font_weight(FontWeight::MEDIUM))
+                            .child(text(move || if connected.get() { "设备已连接" } else { "请先连接设备" }).text_sm().text_color(rgb(0x64748b))),
+                    )
+                    .child(button()
+                        .on_press(toggle_sampling)
+                        .px_4()
+                        .py_2()
+                        .rounded(px(8.0))
+                        .bg(rgb(0x2563eb))
+                        .active(|style| style.opacity(0.75))
+                        .child(text("切换采样").text_color(rgb(0xffffff)))),
+            )
             .child(info_card(
                 "当前配置",
                 vec![
@@ -1022,25 +1195,7 @@ fn settings_page(dark: Signal<bool>, baud: Signal<u32>, window: Signal<u32>) -> 
                     ("日志缓存", "最近 5000 行"),
                     ("心跳策略", "500ms 请求 / 700ms 超时"),
                 ],
-            ))
-            .child(
-                view()
-                    .p_4()
-                    .rounded(px(12.0))
-                    .bg(rgb(0xeff6ff))
-                    .child(
-                        text(move || {
-                            format!(
-                                "波特率 {} · 波形窗口 {} 点 · 主题 {}",
-                                baud.get(),
-                                window.get(),
-                                if dark.get() { "深色" } else { "浅色" }
-                            )
-                        })
-                        .text_sm()
-                        .text_color(rgb(0x1d4ed8)),
-                    ),
-            ),
+            )),
     ).into_element()
 }
 
