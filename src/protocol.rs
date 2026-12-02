@@ -1,13 +1,33 @@
 use std::time::{Duration, Instant};
 
-const HEARTBEAT_REQUEST: u8 = 0x02;
-const HEARTBEAT_RESPONSE: u8 = 0x03;
-const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
-const LINK_TIMEOUT: Duration = Duration::from_millis(700);
-const PARTIAL_FRAME_TIMEOUT: Duration = Duration::from_millis(50);
-const COMMAND_PIPE: u8 = 0x21;
-const COMMAND_ACK_PIPE: u8 = 0x01;
-const COMMAND_TIMEOUT: Duration = Duration::from_millis(300);
+pub const PIPE_LOG: u8 = 0x00;
+pub const PIPE_ACK: u8 = 0x01;
+pub const PIPE_HEARTBEAT_REQUEST: u8 = 0x02;
+pub const PIPE_HEARTBEAT_RESPONSE: u8 = 0x03;
+pub const PIPE_UVW: u8 = 0x03;
+pub const PIPE_ID_IQ: u8 = 0x04;
+pub const PIPE_VD_VQ: u8 = 0x05;
+pub const PIPE_COMMAND: u8 = 0x21;
+
+pub const FRAME_HEADER: u8 = 0xaa;
+pub const FRAME_TAIL: u8 = 0x55;
+pub const MAX_PAYLOAD: usize = 58;
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
+pub const LINK_TIMEOUT: Duration = Duration::from_millis(700);
+pub const PARTIAL_FRAME_TIMEOUT: Duration = Duration::from_millis(50);
+pub const COMMAND_TIMEOUT: Duration = Duration::from_millis(300);
+
+const UVW_ADC_REFERENCE: f32 = 3.3;
+const UVW_ADC_RESOLUTION: f32 = 4096.0;
+pub const UVW_SHUNT_GAIN: f32 = 0.12;
+
+const COMMAND_START: u8 = 0x01;
+const COMMAND_STOP: u8 = 0x00;
+const ACK_ACCEPTED: u8 = 0x00;
+
+pub fn uvw_adc_to_amps(raw: i16, gain: f32) -> f32 {
+    raw as f32 / UVW_ADC_RESOLUTION * UVW_ADC_REFERENCE / gain.max(f32::EPSILON)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleKind {
@@ -61,7 +81,8 @@ pub enum ProtocolEvent {
 #[derive(Debug, Default)]
 pub struct SerialProtocol {
     buffer: Vec<u8>,
-    log_line: String,
+    log_line: Vec<u8>,
+    uvw_gain: f32,
     last_frame: Option<Instant>,
     pending_since: Option<Instant>,
     last_heartbeat: Option<Instant>,
@@ -71,7 +92,16 @@ pub struct SerialProtocol {
 
 impl SerialProtocol {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            uvw_gain: UVW_SHUNT_GAIN,
+            ..Self::default()
+        }
+    }
+
+    pub fn set_uvw_gain(&mut self, gain: f32) {
+        if gain.is_finite() && gain > 0.0 {
+            self.uvw_gain = gain;
+        }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<ProtocolEvent> {
@@ -93,42 +123,48 @@ impl SerialProtocol {
             self.last_frame = Some(now);
             self.pending_since = None;
             events.push(ProtocolEvent::Traffic);
-            if frame.pipe == HEARTBEAT_REQUEST {
-                events.push(ProtocolEvent::Outbound(self.heartbeat_response()));
-                continue;
-            }
-            if frame.pipe == HEARTBEAT_RESPONSE {
-                continue;
-            }
             let payload = frame.payload;
+            if frame.pipe == PIPE_HEARTBEAT_REQUEST && payload.is_empty() {
+                events.push(ProtocolEvent::Outbound(
+                    self.heartbeat(PIPE_HEARTBEAT_RESPONSE),
+                ));
+                continue;
+            }
+            if frame.pipe == PIPE_HEARTBEAT_RESPONSE && payload.is_empty() {
+                continue;
+            }
             match frame.pipe {
-                COMMAND_ACK_PIPE => {
-                    let accepted = payload.first().is_none_or(|status| *status == 0);
+                PIPE_ACK => {
+                    let accepted = payload.first().is_none_or(|status| *status == ACK_ACCEPTED);
                     self.pending_command = None;
                     events.push(ProtocolEvent::CommandAck { accepted });
                 }
-                0 => {
+                PIPE_LOG => {
                     for byte in payload {
                         if byte == b'\n' {
                             if !self.log_line.is_empty() {
-                                events.push(ProtocolEvent::Log(std::mem::take(&mut self.log_line)));
+                                events.push(ProtocolEvent::Log(
+                                    String::from_utf8_lossy(&std::mem::take(&mut self.log_line))
+                                        .into_owned(),
+                                ));
                             }
                         } else if byte >= 0x20 {
-                            self.log_line.push(byte as char);
+                            self.log_line.push(byte);
                         }
                     }
                 }
-                3 => {
+                PIPE_UVW => {
                     for chunk in payload.chunks_exact(6) {
                         let values = [0, 2, 4].map(|offset| {
-                            i16::from_le_bytes([chunk[offset], chunk[offset + 1]]) as f32 / 4096.0
-                                * 3.3
-                                / 0.12
+                            uvw_adc_to_amps(
+                                i16::from_le_bytes([chunk[offset], chunk[offset + 1]]),
+                                self.uvw_gain,
+                            )
                         });
                         events.push(ProtocolEvent::Sample(SampleKind::Uvw, values.to_vec()));
                     }
                 }
-                4 => {
+                PIPE_ID_IQ => {
                     for chunk in payload.chunks_exact(8) {
                         let values = [0, 4].map(|offset| {
                             f32::from_le_bytes([
@@ -141,7 +177,7 @@ impl SerialProtocol {
                         events.push(ProtocolEvent::Sample(SampleKind::IdIq, values.to_vec()));
                     }
                 }
-                5 => {
+                PIPE_VD_VQ => {
                     for chunk in payload.chunks_exact(8) {
                         let values = [0, 4].map(|offset| {
                             f32::from_le_bytes([
@@ -190,7 +226,9 @@ impl SerialProtocol {
                 .is_none_or(|at| now.duration_since(at) >= HEARTBEAT_INTERVAL)
         {
             self.last_heartbeat = Some(now);
-            events.push(ProtocolEvent::Outbound(self.heartbeat_request()));
+            events.push(ProtocolEvent::Outbound(
+                self.heartbeat(PIPE_HEARTBEAT_REQUEST),
+            ));
         }
         if self
             .pending_command
@@ -219,16 +257,8 @@ impl SerialProtocol {
         self.link_state = LinkState::Offline;
     }
 
-    fn heartbeat_request(&self) -> Vec<u8> {
-        self.heartbeat(HEARTBEAT_REQUEST)
-    }
-
-    fn heartbeat_response(&self) -> Vec<u8> {
-        self.heartbeat(HEARTBEAT_RESPONSE)
-    }
-
     fn heartbeat(&self, pipe: u8) -> Vec<u8> {
-        let mut frame = vec![0xaa, pipe, 0, 0, 0, 0x55];
+        let mut frame = vec![FRAME_HEADER, pipe, 0, 0, 0, FRAME_TAIL];
         frame[3] = crc8(&[]);
         frame[4] = crc8(&frame[1..4]);
         frame
@@ -236,12 +266,12 @@ impl SerialProtocol {
 
     fn next_frame(&mut self) -> Result<Option<Frame>, ParseError> {
         while self.buffer.len() >= 6 {
-            if self.buffer[0] != 0xaa || self.buffer[5] != 0x55 {
+            if self.buffer[0] != FRAME_HEADER || self.buffer[5] != FRAME_TAIL {
                 self.buffer.remove(0);
                 continue;
             }
             let length = self.buffer[2] as usize;
-            if length > 58 || self.buffer.len() < 6 + length {
+            if length > MAX_PAYLOAD || self.buffer.len() < 6 + length {
                 return Ok(None);
             }
             if crc8(&self.buffer[1..4]) != self.buffer[4] {
@@ -262,14 +292,21 @@ impl SerialProtocol {
 
     pub fn command(&self, command: MotorCommand) -> Vec<u8> {
         let payload = match command {
-            MotorCommand::Start(rpm) => vec![0x01, (rpm & 0xff) as u8, (rpm >> 8) as u8],
-            MotorCommand::Stop => vec![0x00],
+            MotorCommand::Start(rpm) => vec![COMMAND_START, (rpm & 0xff) as u8, (rpm >> 8) as u8],
+            MotorCommand::Stop => vec![COMMAND_STOP],
         };
-        let pipe = COMMAND_PIPE;
+        let pipe = PIPE_COMMAND;
         let length = payload.len() as u8;
         let payload_crc = crc8(&payload);
         let header_crc = crc8(&[pipe, length, payload_crc]);
-        let mut frame = vec![0xaa, pipe, length, payload_crc, header_crc, 0x55];
+        let mut frame = vec![
+            FRAME_HEADER,
+            pipe,
+            length,
+            payload_crc,
+            header_crc,
+            FRAME_TAIL,
+        ];
         frame.extend(payload);
         frame
     }
@@ -313,9 +350,9 @@ mod tests {
         let mut header = vec![pipe, payload.len() as u8, payload_crc];
         let header_crc = crc8(&header);
         header.push(header_crc);
-        let mut bytes = vec![0xaa];
+        let mut bytes = vec![FRAME_HEADER];
         bytes.extend(header);
-        bytes.push(0x55);
+        bytes.push(FRAME_TAIL);
         bytes.extend_from_slice(payload);
         bytes
     }
@@ -359,8 +396,33 @@ mod tests {
     #[test]
     fn heartbeat_request_gets_response() {
         let mut protocol = SerialProtocol::new();
-        let events = protocol.feed(&frame(HEARTBEAT_REQUEST, &[]));
-        assert!(events.iter().any(|event| matches!(event, ProtocolEvent::Outbound(bytes) if bytes[1] == HEARTBEAT_RESPONSE)));
+        let events = protocol.feed(&frame(PIPE_HEARTBEAT_REQUEST, &[]));
+        assert!(events.iter().any(|event| matches!(event, ProtocolEvent::Outbound(bytes) if bytes[1] == PIPE_HEARTBEAT_RESPONSE)));
+    }
+
+    #[test]
+    fn uvw_pipe_is_not_swallowed_by_heartbeat_handling() {
+        let mut protocol = SerialProtocol::new();
+        let payload = 1000_i16.to_le_bytes();
+        let payload = [payload[0], payload[1], 0, 0, 0, 0];
+        let events = protocol.feed(&frame(PIPE_UVW, &payload));
+        let sample = events
+            .iter()
+            .find_map(|event| match event {
+                ProtocolEvent::Sample(SampleKind::Uvw, values) => Some(values.clone()),
+                _ => None,
+            })
+            .expect("pipe3 must still parse UVW samples");
+        assert_eq!(sample.len(), 3);
+        assert!((sample[0] - uvw_adc_to_amps(1000, UVW_SHUNT_GAIN)).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn configurable_uvw_gain_changes_the_current() {
+        assert_eq!(uvw_adc_to_amps(0, UVW_SHUNT_GAIN), 0.0);
+        let nominal = uvw_adc_to_amps(1000, UVW_SHUNT_GAIN);
+        let doubled = uvw_adc_to_amps(1000, UVW_SHUNT_GAIN * 2.0);
+        assert!((nominal / 2.0 - doubled).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -382,15 +444,15 @@ mod tests {
         let protocol = SerialProtocol::new();
         let frame = protocol.command(MotorCommand::Start(1200));
         let payload = [0x01, 0xb0, 0x04];
-        assert_eq!(frame[0], 0xaa);
-        assert_eq!(frame[1], COMMAND_PIPE);
+        assert_eq!(frame[0], FRAME_HEADER);
+        assert_eq!(frame[1], PIPE_COMMAND);
         assert_eq!(frame[2], payload.len() as u8);
         assert_eq!(frame[3], crc8(&payload));
         assert_eq!(
             frame[4],
-            crc8(&[COMMAND_PIPE, payload.len() as u8, crc8(&payload)])
+            crc8(&[PIPE_COMMAND, payload.len() as u8, crc8(&payload)])
         );
-        assert_eq!(frame[5], 0x55);
+        assert_eq!(frame[5], FRAME_TAIL);
         assert_eq!(&frame[6..], &payload);
     }
 
@@ -398,10 +460,10 @@ mod tests {
     fn stop_command_frame_is_well_formed() {
         let protocol = SerialProtocol::new();
         let frame = protocol.command(MotorCommand::Stop);
-        assert_eq!(frame[1], COMMAND_PIPE);
+        assert_eq!(frame[1], PIPE_COMMAND);
         assert_eq!(frame[2], 1);
         assert_eq!(frame[3], crc8(&[0x00]));
-        assert_eq!(frame[4], crc8(&[COMMAND_PIPE, 1, crc8(&[0x00])]));
+        assert_eq!(frame[4], crc8(&[PIPE_COMMAND, 1, crc8(&[0x00])]));
         assert_eq!(&frame[6..], &[0x00]);
     }
 
@@ -409,7 +471,7 @@ mod tests {
     fn command_ack_clears_pending_command() {
         let mut protocol = SerialProtocol::new();
         protocol.send_command(MotorCommand::Start(900));
-        let events = protocol.feed(&frame(COMMAND_PIPE, &[0x00]));
+        let events = protocol.feed(&frame(PIPE_ACK, &[ACK_ACCEPTED]));
         assert!(
             events
                 .iter()
@@ -427,7 +489,7 @@ mod tests {
     fn rejected_command_ack_is_reported() {
         let mut protocol = SerialProtocol::new();
         protocol.send_command(MotorCommand::Stop);
-        let events = protocol.feed(&frame(COMMAND_PIPE, &[0x02]));
+        let events = protocol.feed(&frame(PIPE_ACK, &[0x02]));
         assert!(
             events
                 .iter()

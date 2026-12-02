@@ -6,6 +6,10 @@ use std::time::Duration;
 
 use serialport::{DataBits, FlowControl, Parity, SerialPort, SerialPortType, StopBits};
 
+pub const SERIAL_FRAME: &str = "8-N-1";
+pub const FLOW_CONTROL: &str = "无流控";
+pub const READ_TIMEOUT: Duration = Duration::from_millis(50);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SerialDevice {
     pub path: String,
@@ -153,7 +157,7 @@ pub fn open(path: &str, baud: u32) -> Result<SerialTransportHandle, String> {
         .parity(Parity::None)
         .stop_bits(StopBits::One)
         .flow_control(FlowControl::None)
-        .timeout(Duration::from_millis(50))
+        .timeout(READ_TIMEOUT)
         .open()
         .map_err(|error| format!("{path}：{error}"))?;
     port.clear(serialport::ClearBuffer::All)

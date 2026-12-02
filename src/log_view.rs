@@ -105,20 +105,60 @@ pub fn parse_ansi(line: &str) -> Vec<LogSegment> {
     sink.segments
 }
 
-pub fn log_line_element(line: &str, timestamp: bool, font_scale: f32) -> AnyElement {
-    let mut segments = parse_ansi(line);
+pub const LOG_TIMESTAMP_COLOR: u32 = 0x94a3b8;
+pub const LOG_FOREGROUND: u32 = 0x86efac;
+
+pub fn split_timestamp(line: &str) -> Option<(String, String)> {
+    let rest = line.strip_prefix('[')?;
+    let end = rest.find("] ")?;
+    let stamp = &rest[..end];
+    let bytes = stamp.as_bytes();
+    if bytes.len() != 8
+        || bytes[2] != b':'
+        || bytes[5] != b':'
+        || !bytes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 2 && *index != 5)
+            .all(|(_, byte)| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((format!("[{stamp}]"), rest[end + 2..].to_owned()))
+}
+
+pub fn log_line_element(line: &str, separated: bool, font_scale: f32) -> AnyElement {
+    let (stamp, body) = split_timestamp(line).unwrap_or_else(|| (String::new(), line.to_owned()));
+    let mut segments = parse_ansi(&body);
     if segments.is_empty() {
-        segments.push(LogSegment::Text(line.to_owned()));
+        segments.push(LogSegment::Text(body));
     }
     let mut runs = Vec::new();
-    let mut color = if timestamp { 0x94a3b8 } else { 0x86efac };
+    if separated && !stamp.is_empty() {
+        runs.push(text_element(
+            stamp,
+            LOG_TIMESTAMP_COLOR,
+            false,
+            true,
+            font_scale,
+        ));
+    } else if !stamp.is_empty() {
+        runs.push(text_element(
+            format!("{stamp} "),
+            LOG_TIMESTAMP_COLOR,
+            false,
+            true,
+            font_scale,
+        ));
+    }
+    let mut color = LOG_FOREGROUND;
     let mut bold = false;
     let mut dim = false;
     for segment in segments {
         match segment {
             LogSegment::Text(text) => runs.push(text_element(text, color, bold, dim, font_scale)),
             LogSegment::Reset => {
-                color = 0x86efac;
+                color = LOG_FOREGROUND;
                 bold = false;
                 dim = false;
             }
@@ -196,5 +236,19 @@ mod tests {
             parse_ansi("plain text"),
             vec![LogSegment::Text("plain text".to_owned())]
         );
+    }
+
+    #[test]
+    fn splits_a_clock_timestamp_from_the_body() {
+        assert_eq!(
+            split_timestamp("[12:34:56] motor ready"),
+            Some(("[12:34:56]".to_owned(), "motor ready".to_owned()))
+        );
+    }
+
+    #[test]
+    fn leaves_lines_without_a_clock_timestamp_alone() {
+        assert_eq!(split_timestamp("[协议] CRC 错误"), None);
+        assert_eq!(split_timestamp("no timestamp"), None);
     }
 }

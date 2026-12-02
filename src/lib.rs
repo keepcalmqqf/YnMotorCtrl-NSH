@@ -1,7 +1,7 @@
 //! The NSH implementation of the YnMotorCtrl host prototype.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nsh_base::button;
 use nsh_core::element::desktop::window as app_window;
@@ -14,8 +14,133 @@ mod theme;
 mod theme_test;
 mod transport;
 
-use protocol::{MotorCommand, SampleKind, SerialProtocol};
+use config::AppSettings;
+use protocol::{LinkState, MotorCommand, SampleKind, SerialProtocol};
 use transport::{SerialDevice, SerialTransportHandle};
+
+const PROTOCOL_PIPES: &str = "pipe0 / pipe3 / pipe4 / pipe5";
+const CHANNEL_COLORS: [u32; 3] = [0x2563eb, 0x16a34a, 0xf97316];
+const UI_TICK: Duration = Duration::from_millis(50);
+const SCAN_FEEDBACK_DELAY: Duration = Duration::from_millis(400);
+
+fn clock_text() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    format!(
+        "[{:02}:{:02}:{:02}]",
+        (seconds / 3600) % 24,
+        (seconds / 60) % 60,
+        seconds % 60
+    )
+}
+
+fn save_all(
+    theme_mode: Signal<config::ThemeMode>,
+    baud: Signal<u32>,
+    sample_window: Signal<u32>,
+    speed: Signal<f64>,
+    uvw_gain: Signal<f32>,
+    log_timestamp: Signal<bool>,
+    log_font_scale: Signal<f32>,
+) {
+    AppSettings {
+        theme: theme_mode.get(),
+        baud: baud.get(),
+        sample_window: sample_window.get(),
+        speed: speed.get(),
+        uvw_gain: uvw_gain.get(),
+        log_timestamp: log_timestamp.get(),
+        log_font_scale: log_font_scale.get(),
+    }
+    .save();
+}
+
+#[derive(Clone, Copy)]
+struct WaveStats {
+    min: f32,
+    max: f32,
+    mean: f32,
+    count: usize,
+}
+
+fn wave_stats(samples: &[f32]) -> WaveStats {
+    if samples.is_empty() {
+        return WaveStats {
+            min: 0.0,
+            max: 0.0,
+            mean: 0.0,
+            count: 0,
+        };
+    }
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    let mut sum = 0.0_f64;
+    for value in samples.iter().copied().filter(|value| value.is_finite()) {
+        min = min.min(value);
+        max = max.max(value);
+        sum += value as f64;
+    }
+    if min == f32::INFINITY {
+        min = 0.0;
+        max = 0.0;
+    }
+    WaveStats {
+        min,
+        max,
+        mean: (sum / samples.len() as f64) as f32,
+        count: samples.len(),
+    }
+}
+
+fn sample_series(
+    tab: MonitorTab,
+    index: usize,
+    samples3: &[[f32; 3]],
+    samples2: &[[f32; 2]],
+    window: usize,
+) -> Vec<f32> {
+    let recent3 = &samples3[samples3.len().saturating_sub(window)..];
+    let recent2 = &samples2[samples2.len().saturating_sub(window)..];
+    match tab {
+        MonitorTab::Uvw => recent3.iter().map(|sample| sample[index]).collect(),
+        MonitorTab::IdIq | MonitorTab::VdVq => recent2.iter().map(|sample| sample[index]).collect(),
+    }
+}
+
+fn wave_extent(series: &[&[f32]]) -> f32 {
+    series
+        .iter()
+        .flat_map(|values| values.iter())
+        .copied()
+        .filter(|value| value.is_finite())
+        .fold(0.0_f32, |max, value| max.max(value.abs()))
+        .max(1e-6)
+}
+
+fn protocol_summary() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "帧头 / 帧尾",
+            format!(
+                "0x{:02X} / 0x{:02X}",
+                protocol::FRAME_HEADER,
+                protocol::FRAME_TAIL
+            ),
+        ),
+        ("CRC8", "poly 0x07，初值 0x00".to_owned()),
+        (
+            "心跳",
+            format!(
+                "{}ms 请求，{}ms 超时",
+                protocol::HEARTBEAT_INTERVAL.as_millis(),
+                protocol::LINK_TIMEOUT.as_millis()
+            ),
+        ),
+        ("接收管道", PROTOCOL_PIPES.to_owned()),
+    ]
+}
 
 fn reactive_color(dark: Memo<bool>, select: fn(theme::Palette) -> u32) -> Memo<u32> {
     let dark = dark.clone();
@@ -96,6 +221,7 @@ pub fn App() -> impl IntoElement {
     let settings = config::AppSettings::load();
     let page = signal(Page::Device);
     let connected = signal(false);
+    let link_online = signal(false);
     let connected_port = signal(String::new());
     let scanning = signal(false);
     let port_path = signal(String::new());
@@ -106,47 +232,49 @@ pub fn App() -> impl IntoElement {
     let command_pending = signal(false);
     let pending_running: Signal<Option<bool>> = signal(None);
     let logs_paused = signal(false);
-    let log_timestamp = signal(true);
-    let log_font_scale = signal(1.0_f32);
+    let log_timestamp = signal(settings.log_timestamp);
+    let log_font_scale = signal(settings.log_font_scale);
     let theme_mode = signal(settings.theme);
+    let speed = signal(settings.speed);
+    let uvw_gain = signal(settings.uvw_gain);
+    let baud = signal(settings.baud);
+    let sample_window = signal(settings.sample_window);
+    let message = signal("等待连接串口设备".to_owned());
+    let transport: Signal<Option<Arc<SerialTransportHandle>>> = signal(None);
+    let protocol = Arc::new(Mutex::new(SerialProtocol::new()));
     let dark = computed(move || theme_test::use_dark(nsh_core::element::dark(), theme_mode.get()));
     effect({
         let theme_mode = theme_mode.clone();
+        let protocol = protocol.clone();
+        let uvw_gain = uvw_gain.clone();
         move || {
             set_color_scheme(match theme_mode.get() {
                 config::ThemeMode::System => Appearance::System,
                 config::ThemeMode::Light => Appearance::Light,
                 config::ThemeMode::Dark => Appearance::Dark,
             });
+            protocol.lock().unwrap().set_uvw_gain(uvw_gain.get());
         }
     });
-    let speed = signal(1200.0_f64);
-    let baud = signal(settings.baud);
-    let sample_window = signal(settings.sample_window);
-    let message = signal("等待连接串口设备".to_owned());
-    let transport: Signal<Option<Arc<SerialTransportHandle>>> = signal(None);
-    let protocol = Arc::new(Mutex::new(SerialProtocol::new()));
     let uvw: Signal<Vec<[f32; 3]>> = signal(Vec::new());
     let id_iq: Signal<Vec<[f32; 2]>> = signal(Vec::new());
     let vd_vq: Signal<Vec<[f32; 2]>> = signal(Vec::new());
     let logs = signal(vec![
-        "[00:00:01] 系统启动完成".to_owned(),
-        "[00:00:02] 协议栈已就绪，CRC8 poly=0x07".to_owned(),
-        "[00:00:03] 已注册 pipe0 / pipe3 / pipe4 / pipe5".to_owned(),
+        format!("{} 系统启动完成", clock_text()),
+        format!("{} 协议栈已就绪，CRC8 poly=0x07", clock_text()),
+        format!("{} 已注册 {PROTOCOL_PIPES}", clock_text()),
     ]);
-    let tick = signal(0_u64);
-    set_interval(Duration::from_millis(50), {
+    set_interval(UI_TICK, {
         let protocol = protocol.clone();
         let transport = transport.clone();
         let logs = logs.clone();
         let logs_paused = logs_paused.clone();
         let connected = connected.clone();
-        let tick = tick.clone();
+        let link_online = link_online.clone();
         let command_pending = command_pending.clone();
         let pending_running = pending_running.clone();
         let message = message.clone();
         move || {
-            tick.update(|value| *value = value.wrapping_add(1));
             let events = protocol.lock().unwrap().tick();
             for event in events {
                 match event {
@@ -159,18 +287,29 @@ pub fn App() -> impl IntoElement {
                         if command_pending.get() {
                             command_pending.set(false);
                             pending_running.set(None);
-                            message.set("未收到下位机控制应答（300ms）".to_owned());
+                            message.set(format!(
+                                "未收到下位机控制应答（{}ms）",
+                                protocol::COMMAND_TIMEOUT.as_millis()
+                            ));
                         }
                     }
                     protocol::ProtocolEvent::Error(error) => {
                         if !logs_paused.get() {
                             logs.update(|items| {
-                                items.push(format!("[协议] {error}"));
-                                trim(items, 5000);
+                                items.push(format!("{} [协议] {error}", clock_text()));
+                                trim(items, config::LOG_LIMIT);
                             });
                         }
                     }
-                    protocol::ProtocolEvent::LinkState(_) => {}
+                    protocol::ProtocolEvent::LinkState(state) => {
+                        let online = state == LinkState::Online;
+                        link_online.set(online);
+                        if !online && connected.get() {
+                            command_pending.set(false);
+                            pending_running.set(None);
+                            message.set("链路超时，请检查下位机或重新连接".to_owned());
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -196,29 +335,38 @@ pub fn App() -> impl IntoElement {
 
     let connect = {
         let connected = connected.clone();
+        let link_online = link_online.clone();
         let scanning = scanning.clone();
         let message = message.clone();
         let logs = logs.clone();
         let transport = transport.clone();
         let protocol = protocol.clone();
         let logs_paused = logs_paused.clone();
+        let sampling = sampling.clone();
         let uvw = uvw.clone();
         let id_iq = id_iq.clone();
         let vd_vq = vd_vq.clone();
         let port_path = port_path.clone();
         let baud = baud.clone();
-        let theme_mode = theme_mode.clone();
         let sample_window = sample_window.clone();
+        let speed = speed.clone();
+        let uvw_gain = uvw_gain.clone();
+        let log_timestamp = log_timestamp.clone();
+        let log_font_scale = log_font_scale.clone();
+        let theme_mode = theme_mode.clone();
         let motor_running = motor_running.clone();
         let command_pending = command_pending.clone();
         let pending_running = pending_running.clone();
         move || {
-            config::AppSettings {
-                theme: theme_mode.get(),
-                baud: baud.get(),
-                sample_window: sample_window.get(),
-            }
-            .save();
+            save_all(
+                theme_mode.clone(),
+                baud.clone(),
+                sample_window.clone(),
+                speed.clone(),
+                uvw_gain.clone(),
+                log_timestamp.clone(),
+                log_font_scale.clone(),
+            );
             if port_path.get().is_empty() {
                 message.set("请先扫描并选择一个串口设备".to_owned());
                 return;
@@ -236,6 +384,9 @@ pub fn App() -> impl IntoElement {
                     let command_sink = command_pending.clone();
                     let pending_sink = pending_running.clone();
                     let message_sink = message.clone();
+                    let sampling_sink = sampling.clone();
+                    let window_sink = sample_window.clone();
+                    let link_sink = link_online.clone();
                     listener.on_data(move |bytes| {
                         let mut decoder = protocol_reader.lock().unwrap();
                         let events = decoder.feed(bytes);
@@ -245,40 +396,43 @@ pub fn App() -> impl IntoElement {
                                 protocol::ProtocolEvent::Log(line) => {
                                     if !logs_paused.get() {
                                         log_sink.update(|items| {
-                                            items.push(line);
-                                            if items.len() > 5000 {
-                                                let excess = items.len() - 5000;
-                                                items.drain(0..excess);
-                                            }
+                                            items.push(format!("{} {line}", clock_text()));
+                                            trim(items, config::LOG_LIMIT);
                                         });
                                     }
                                 }
-                                protocol::ProtocolEvent::Sample(kind, values) => match kind {
-                                    SampleKind::Uvw => {
-                                        if values.len() >= 3 {
-                                            uvw.update(|items| {
-                                                items.push([values[0], values[1], values[2]]);
-                                                trim(items, 1000);
-                                            });
+                                protocol::ProtocolEvent::Sample(kind, values) => {
+                                    if !sampling_sink.get() {
+                                        continue;
+                                    }
+                                    let limit = window_sink.get() as usize;
+                                    match kind {
+                                        SampleKind::Uvw => {
+                                            if values.len() >= 3 {
+                                                uvw.update(|items| {
+                                                    items.push([values[0], values[1], values[2]]);
+                                                    trim(items, limit);
+                                                });
+                                            }
+                                        }
+                                        SampleKind::IdIq => {
+                                            if values.len() >= 2 {
+                                                id_iq.update(|items| {
+                                                    items.push([values[0], values[1]]);
+                                                    trim(items, limit);
+                                                });
+                                            }
+                                        }
+                                        SampleKind::VdVq => {
+                                            if values.len() >= 2 {
+                                                vd_vq.update(|items| {
+                                                    items.push([values[0], values[1]]);
+                                                    trim(items, limit);
+                                                });
+                                            }
                                         }
                                     }
-                                    SampleKind::IdIq => {
-                                        if values.len() >= 2 {
-                                            id_iq.update(|items| {
-                                                items.push([values[0], values[1]]);
-                                                trim(items, 1000);
-                                            });
-                                        }
-                                    }
-                                    SampleKind::VdVq => {
-                                        if values.len() >= 2 {
-                                            vd_vq.update(|items| {
-                                                items.push([values[0], values[1]]);
-                                                trim(items, 1000);
-                                            });
-                                        }
-                                    }
-                                },
+                                }
                                 protocol::ProtocolEvent::Traffic => {}
                                 protocol::ProtocolEvent::Outbound(bytes) => {
                                     let _ = responder.send(&bytes);
@@ -301,29 +455,36 @@ pub fn App() -> impl IntoElement {
                                         pending_sink.set(None);
                                     }
                                 }
-                                protocol::ProtocolEvent::CommandTimeout => {}
-                                protocol::ProtocolEvent::LinkState(_) => {}
                                 protocol::ProtocolEvent::Error(error) => {
                                     if !logs_paused.get() {
                                         log_sink.update(|items| {
-                                            items.push(format!("[协议] {error}"));
-                                            trim(items, 5000);
+                                            items.push(format!("{} [协议] {error}", clock_text()));
+                                            trim(items, config::LOG_LIMIT);
                                         });
                                     }
                                 }
+                                protocol::ProtocolEvent::LinkState(state) => {
+                                    link_sink.set(state == LinkState::Online);
+                                }
+                                _ => {}
                             }
                         }
                     });
                     transport.set(Some(outbound));
                     connected.set(true);
+                    link_online.set(true);
                     connected_port.set(port_path.clone());
                     scanning.set(false);
                     message.set(format!("设备已连接：{}", port_path));
                     logs.update(|items| {
                         items.push(format!(
-                            "[00:00:04] 串口链路建立：{port_path} · {} · 8-N-1",
-                            baud.get()
+                            "{} 串口链路建立：{port_path} · {} · {} · {}",
+                            clock_text(),
+                            baud.get(),
+                            transport::SERIAL_FRAME,
+                            transport::FLOW_CONTROL,
                         ));
+                        trim(items, config::LOG_LIMIT);
                     });
                 }
                 Err(error) => {
@@ -336,6 +497,7 @@ pub fn App() -> impl IntoElement {
 
     let disconnect = {
         let connected = connected.clone();
+        let link_online = link_online.clone();
         let sampling = sampling.clone();
         let motor_running = motor_running.clone();
         let command_pending = command_pending.clone();
@@ -343,27 +505,38 @@ pub fn App() -> impl IntoElement {
         let message = message.clone();
         let transport = transport.clone();
         let protocol = protocol.clone();
-        let theme_mode = theme_mode.clone();
         let baud = baud.clone();
         let sample_window = sample_window.clone();
+        let speed = speed.clone();
+        let uvw_gain = uvw_gain.clone();
+        let log_timestamp = log_timestamp.clone();
+        let log_font_scale = log_font_scale.clone();
+        let theme_mode = theme_mode.clone();
         move || {
             if let Some(handle) = transport.get() {
                 handle.close();
             }
             protocol.lock().unwrap().mark_disconnected();
-            config::AppSettings {
-                theme: theme_mode.get(),
-                baud: baud.get(),
-                sample_window: sample_window.get(),
-            }
-            .save();
+            save_all(
+                theme_mode.clone(),
+                baud.clone(),
+                sample_window.clone(),
+                speed.clone(),
+                uvw_gain.clone(),
+                log_timestamp.clone(),
+                log_font_scale.clone(),
+            );
             transport.set(None);
             connected.set(false);
+            link_online.set(false);
             connected_port.set(String::new());
             sampling.set(false);
             motor_running.set(false);
             command_pending.set(false);
             pending_running.set(None);
+            uvw.set(Vec::new());
+            id_iq.set(Vec::new());
+            vd_vq.set(Vec::new());
             message.set("设备已断开".to_owned());
         }
     };
@@ -378,7 +551,7 @@ pub fn App() -> impl IntoElement {
         move || {
             scanning.set(true);
             message.set("正在扫描串口设备…".to_owned());
-            set_timeout(Duration::from_millis(400), {
+            set_timeout(SCAN_FEEDBACK_DELAY, {
                 let scanning = scanning.clone();
                 let message = message.clone();
                 let devices_scanned = devices_scanned.clone();
@@ -485,8 +658,29 @@ pub fn App() -> impl IntoElement {
                 message.set("采样已停止".to_owned());
             } else {
                 sampling.set(true);
-                message.set("采样中：pipe3 / pipe4 / pipe5".to_owned());
+                message.set(format!("采样中：{PROTOCOL_PIPES}"));
             }
+        }
+    };
+
+    let persist_display = {
+        let theme_mode = theme_mode.clone();
+        let baud = baud.clone();
+        let sample_window = sample_window.clone();
+        let speed = speed.clone();
+        let uvw_gain = uvw_gain.clone();
+        let log_timestamp = log_timestamp.clone();
+        let log_font_scale = log_font_scale.clone();
+        move || {
+            save_all(
+                theme_mode.clone(),
+                baud.clone(),
+                sample_window.clone(),
+                speed.clone(),
+                uvw_gain.clone(),
+                log_timestamp.clone(),
+                log_font_scale.clone(),
+            );
         }
     };
 
@@ -516,6 +710,7 @@ pub fn App() -> impl IntoElement {
     app_window().id("main").content({
         let page = page.clone();
         let connected = connected.clone();
+        let link_online = link_online.clone();
         let scanning = scanning.clone();
         let port_path = port_path.clone();
         let connected_port = connected_port.clone();
@@ -527,11 +722,11 @@ pub fn App() -> impl IntoElement {
         let theme_mode = theme_mode.clone();
         let dark = dark.clone();
         let speed = speed.clone();
+        let uvw_gain = uvw_gain.clone();
         let baud = baud.clone();
         let sample_window = sample_window.clone();
         let message = message.clone();
         let logs = logs.clone();
-        let tick = tick.clone();
         let uvw = uvw.clone();
         let id_iq = id_iq.clone();
         let vd_vq = vd_vq.clone();
@@ -540,6 +735,7 @@ pub fn App() -> impl IntoElement {
         let scan = scan.clone();
         let start_stop_motor = start_stop_motor.clone();
         let toggle_sampling = toggle_sampling.clone();
+        let persist_display = persist_display.clone();
         let toggle_logs = toggle_logs.clone();
         let clear_logs = clear_logs.clone();
         move || {
@@ -548,7 +744,12 @@ pub fn App() -> impl IntoElement {
                 .flex_row()
                 .bg(move || rgb(theme::palette(dark.get()).app_background))
                 .text_color(move || rgb(theme::palette(dark.get()).foreground))
-                .child(sidebar(page.clone(), connected.clone(), dark.clone()))
+                .child(sidebar(
+                    page.clone(),
+                    connected.clone(),
+                    link_online.clone(),
+                    dark.clone(),
+                ))
                 .child(
                     view()
                         .flex_1()
@@ -556,6 +757,7 @@ pub fn App() -> impl IntoElement {
                         .child(top_bar(
                             page.clone(),
                             connected.clone(),
+                            link_online.clone(),
                             message.clone(),
                             dark.clone(),
                         ))
@@ -576,15 +778,16 @@ pub fn App() -> impl IntoElement {
                             let start_stop_motor = start_stop_motor.clone();
                             let sampling = sampling.clone();
                             let sample_window = sample_window.clone();
-                            let tick = tick.clone();
                             let uvw = uvw.clone();
                             let id_iq = id_iq.clone();
                             let vd_vq = vd_vq.clone();
+                            let uvw_gain = uvw_gain.clone();
                             let toggle_sampling = toggle_sampling.clone();
                             let logs = logs.clone();
                             let logs_paused = logs_paused.clone();
                             let log_timestamp = log_timestamp.clone();
                             let log_font_scale = log_font_scale.clone();
+                            let persist_display = persist_display.clone();
                             let toggle_logs = toggle_logs.clone();
                             let clear_logs = clear_logs.clone();
                             let theme_mode = theme_mode.clone();
@@ -609,6 +812,7 @@ pub fn App() -> impl IntoElement {
                                     motor_running.clone(),
                                     command_pending.clone(),
                                     speed.clone(),
+                                    persist_display.clone(),
                                     dark.clone(),
                                     start_stop_motor.clone(),
                                 )
@@ -617,10 +821,10 @@ pub fn App() -> impl IntoElement {
                                     connected.clone(),
                                     sampling.clone(),
                                     sample_window.clone(),
-                                    tick.clone(),
                                     uvw.clone(),
                                     id_iq.clone(),
                                     vd_vq.clone(),
+                                    uvw_gain.clone(),
                                     toggle_sampling.clone(),
                                     dark.clone(),
                                 )
@@ -630,16 +834,20 @@ pub fn App() -> impl IntoElement {
                                     logs_paused.clone(),
                                     log_timestamp.clone(),
                                     log_font_scale.clone(),
+                                    persist_display.clone(),
                                     dark.clone(),
                                     toggle_logs.clone(),
                                     clear_logs.clone(),
                                 )
                                 .into_element(),
                                 Page::Settings => settings_page(
-                                    dark.clone(),
                                     theme_mode.clone(),
                                     baud.clone(),
                                     sample_window.clone(),
+                                    speed.clone(),
+                                    uvw_gain.clone(),
+                                    log_timestamp.clone(),
+                                    log_font_scale.clone(),
                                     connected.clone(),
                                     toggle_sampling.clone(),
                                 )
@@ -651,7 +859,12 @@ pub fn App() -> impl IntoElement {
     })
 }
 
-fn sidebar(page: Signal<Page>, connected: Signal<bool>, dark: Memo<bool>) -> AnyElement {
+fn sidebar(
+    page: Signal<Page>,
+    connected: Signal<bool>,
+    link_online: Signal<bool>,
+    dark: Memo<bool>,
+) -> AnyElement {
     let sidebar_bg = reactive_color(dark.clone(), |palette| palette.sidebar);
     let sidebar_muted = reactive_color(dark.clone(), |palette| palette.subtle);
     let nav_text = reactive_color(dark.clone(), |palette| palette.foreground);
@@ -740,16 +953,20 @@ fn sidebar(page: Signal<Page>, connected: Signal<bool>, dark: Memo<bool>) -> Any
                     .px_3()
                     .py_2()
                     .child(view().size(px(8.0)).rounded_full().bg(move || {
-                        if connected.get() {
+                        if connected.get() && link_online.get() {
                             rgb(0x22c55e)
+                        } else if connected.get() {
+                            rgb(0xf97316)
                         } else {
                             rgb(0x94a3b8)
                         }
                     }))
                     .child(
                         text(move || {
-                            if connected.get() {
+                            if connected.get() && link_online.get() {
                                 "链路在线"
+                            } else if connected.get() {
+                                "链路超时"
                             } else {
                                 "链路离线"
                             }
@@ -764,6 +981,7 @@ fn sidebar(page: Signal<Page>, connected: Signal<bool>, dark: Memo<bool>) -> Any
 fn top_bar(
     page: Signal<Page>,
     connected: Signal<bool>,
+    link_online: Signal<bool>,
     message: Signal<String>,
     dark: Memo<bool>,
 ) -> AnyElement {
@@ -802,16 +1020,25 @@ fn top_bar(
                 .gap_2()
                 .child(small_badge(
                     move || {
-                        if connected.get() {
+                        if connected.get() && link_online.get() {
                             "串口已连接"
+                        } else if connected.get() {
+                            "链路超时"
                         } else {
                             "串口未连接"
                         }
                     },
-                    move || connected.get(),
+                    move || connected.get() && link_online.get(),
                     dark.clone(),
                 ))
-                .child(small_badge(|| "协议 v1.0", || true, dark.clone())),
+                .child(small_badge(
+                    || "协议 v1.0",
+                    {
+                        let link_online = link_online.clone();
+                        move || link_online.get()
+                    },
+                    dark.clone(),
+                )),
         )
         .into_element()
 }
@@ -891,9 +1118,16 @@ fn device_page(
                                     .text_color(rgb(subtle.get())),
                                 )
                                 .child(
-                                    text("默认 115200-8-N-1，无流控")
-                                        .text_sm()
-                                        .text_color(rgb(muted.get())),
+                                    text(move || {
+                                        format!(
+                                            "当前 {} bps · {} · {}",
+                                            baud.get(),
+                                            transport::SERIAL_FRAME,
+                                            transport::FLOW_CONTROL,
+                                        )
+                                    })
+                                    .text_sm()
+                                    .text_color(rgb(muted.get())),
                                 ),
                         )
                         .child(
@@ -951,6 +1185,15 @@ fn device_page(
                                 let disconnect = disconnect.clone();
                                 move |device| {
                                     let path = device.path;
+                                    let kind = if device.description.starts_with("Bluetooth") {
+                                        "BT"
+                                    } else if device.description.starts_with("PCI") {
+                                        "PCI"
+                                    } else if device.description.starts_with("USB") {
+                                        "USB"
+                                    } else {
+                                        "COM"
+                                    };
                                     let path_for_card = path.clone();
                                     let selected_path_text = path.clone();
                                     let selected_path_bg = path.clone();
@@ -964,6 +1207,7 @@ fn device_page(
                                             device.name,
                                             path_for_card,
                                             device.description,
+                                            kind,
                                             connected.clone(),
                                             connected_port.clone(),
                                             port_path.clone(),
@@ -1073,42 +1317,31 @@ fn device_page(
                         .border_1()
                         .border_color(move || rgb(card_border.get()))
                         .child(text("波特率"))
-                        .children(
-                            [9600_u32, 19200, 38400, 57600, 115200, 230400]
-                                .into_iter()
-                                .map({
-                                    let baud = baud.clone();
-                                    move |rate| {
-                                        let baud = baud.clone();
-                                        button()
-                                            .on_press(move || baud.set(rate))
-                                            .px_3()
-                                            .py_1()
-                                            .rounded(px(6.0))
-                                            .bg(move || {
-                                                if baud.get() == rate {
-                                                    rgb(0xdbeafe)
-                                                } else {
-                                                    rgb(secondary_button_hover.get())
-                                                }
-                                            })
-                                            .child(text(format!("{}", rate)).text_sm().text_color(
-                                                move || rgb(secondary_button_text.get()),
-                                            ))
-                                    }
-                                }),
-                        ),
+                        .children(config::BAUD_RATES.into_iter().map({
+                            let baud = baud.clone();
+                            move |rate| {
+                                let baud = baud.clone();
+                                button()
+                                    .on_press(move || baud.set(rate))
+                                    .px_3()
+                                    .py_1()
+                                    .rounded(px(6.0))
+                                    .bg(move || {
+                                        if baud.get() == rate {
+                                            rgb(0xdbeafe)
+                                        } else {
+                                            rgb(secondary_button_hover.get())
+                                        }
+                                    })
+                                    .child(
+                                        text(format!("{}", rate))
+                                            .text_sm()
+                                            .text_color(move || rgb(secondary_button_text.get())),
+                                    )
+                            }
+                        })),
                 )
-                .child(info_card(
-                    "协议状态",
-                    vec![
-                        ("帧头 / 帧尾", "0xAA / 0x55"),
-                        ("CRC8", "poly 0x07，初值 0x00"),
-                        ("心跳", "500ms 请求，700ms 超时"),
-                        ("接收管道", "pipe0 / pipe3 / pipe4 / pipe5"),
-                    ],
-                    dark.clone(),
-                )),
+                .child(info_card("协议状态", protocol_summary(), dark.clone())),
         )
         .into_element()
 }
@@ -1141,6 +1374,7 @@ fn device_card(
     name: String,
     path: String,
     description: String,
+    kind: &'static str,
     connected: Signal<bool>,
     connected_port: Signal<String>,
     port_path: Signal<String>,
@@ -1179,7 +1413,7 @@ fn device_card(
                         .justify_center()
                         .rounded(px(10.0))
                         .bg(rgb(0xdbeafe))
-                        .child(text("USB").text_sm().text_color(rgb(0x1d4ed8))),
+                        .child(text(kind).text_sm().text_color(rgb(0x1d4ed8))),
                 )
                 .child(
                     view()
@@ -1254,6 +1488,7 @@ fn control_page(
     running: Signal<bool>,
     pending: Signal<bool>,
     speed: Signal<f64>,
+    persist_speed: impl Fn() + Clone + 'static,
     dark: Memo<bool>,
     start_stop: impl Fn() + Clone + 'static,
 ) -> AnyElement {
@@ -1290,16 +1525,23 @@ fn control_page(
                         .child(
                             nsh_base::slider()
                                 .value(move || Some(nsh_base::SliderValue::Single(speed.get())))
-                                .min(0.0)
-                                .max(3000.0)
-                                .step(50.0)
+                                .min(config::SPEED_MIN)
+                                .max(config::SPEED_MAX)
+                                .step(config::SPEED_STEP)
                                 .on_change({
                                     let speed = speed.clone();
-                                    move |value: &nsh_base::SliderValue| speed.set(value.start())
+                                    let persist_speed = persist_speed.clone();
+                                    move |value: &nsh_base::SliderValue| {
+                                        speed.set(value.start());
+                                        persist_speed();
+                                    }
                                 }),
                         )
                         .child(
-                            text("启动/停止命令通过 TX 管道 0x21 下发；收到下位机应答后状态才会更新。")
+                            text(format!(
+                                "启动/停止命令通过 TX 管道 0x{:02X} 下发；收到下位机应答后状态才会更新。",
+                                protocol::PIPE_COMMAND
+                            ))
                                 .text_sm()
                                 .text_color(move || rgb(muted.get())),
                         ),
@@ -1418,10 +1660,10 @@ fn monitor_page(
     connected: Signal<bool>,
     sampling: Signal<bool>,
     window: Signal<u32>,
-    tick: Signal<u64>,
     uvw: Signal<Vec<[f32; 3]>>,
     id_iq: Signal<Vec<[f32; 2]>>,
     vd_vq: Signal<Vec<[f32; 2]>>,
+    uvw_gain: Signal<f32>,
     toggle_sampling: impl Fn() + Clone + 'static,
     dark: Memo<bool>,
 ) -> AnyElement {
@@ -1553,93 +1795,80 @@ fn monitor_page(
                         .child(
                             canvas({
                                 let tab = tab.clone();
-                                let tick = tick.clone();
                                 let width = width.clone();
                                 let uvw = uvw.clone();
                                 let id_iq = id_iq.clone();
                                 let vd_vq = vd_vq.clone();
+                                let window = window.clone();
+                                let sampling = sampling.clone();
+                                let connected = connected.clone();
                                 let grid = grid.clone();
                                 move || {
                                     let w = width.get();
-                                    let phase = tick.get() as f32 * 0.08;
                                     let active = tab.get();
                                     let channels = active.channels();
                                     let mut painter = Painter::new()
                                         .stroke_color(rgb(grid.get()))
                                         .line_width(1.0);
-                                    for row in 1..4 {
-                                        let y = row as f32 * 40.0;
+                                    for row in 0..=4 {
+                                        let y = row as f32 * 40.0 + 5.0;
                                         painter = painter
                                             .begin_path()
                                             .move_to(0.0, y)
                                             .line_to(w, y)
                                             .stroke();
                                     }
-                                    for (index, color) in
-                                        [0x2563eb_u32, 0x16a34a, 0xf97316].into_iter().enumerate()
+                                    if !connected.get() || !sampling.get() {
+                                        return painter;
+                                    }
+                                    let (samples3, samples2) = match active {
+                                        MonitorTab::Uvw => (uvw.get(), Vec::new()),
+                                        MonitorTab::IdIq => (Vec::new(), id_iq.get()),
+                                        MonitorTab::VdVq => (Vec::new(), vd_vq.get()),
+                                    };
+                                    let visible = window.get() as usize;
+                                    let active_channels: Vec<usize> = CHANNEL_COLORS
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(index, _)| !channels[*index].is_empty())
+                                        .map(|(index, _)| index)
+                                        .collect();
+                                    let series: Vec<Vec<f32>> = active_channels
+                                        .iter()
+                                        .map(|index| {
+                                            sample_series(
+                                                active, *index, &samples3, &samples2, visible,
+                                            )
+                                        })
+                                        .collect();
+                                    let refs: Vec<&[f32]> =
+                                        series.iter().map(|values| values.as_slice()).collect();
+                                    if refs.iter().all(|values| values.is_empty()) {
+                                        return painter;
+                                    }
+                                    let extent = wave_extent(&refs);
+                                    let columns = w.max(2.0) as usize;
+                                    for (position, index) in active_channels.into_iter().enumerate()
                                     {
-                                        if channels[index].is_empty() {
+                                        let color = CHANNEL_COLORS[index];
+                                        let Some(values) = series.get(position) else {
+                                            continue;
+                                        };
+                                        if values.is_empty() {
                                             continue;
                                         }
                                         let mut path = Painter::new()
                                             .stroke_color(rgb(color))
                                             .line_width(2.0)
                                             .begin_path();
-                                        for column in 0..120 {
-                                            let x = column as f32 / 119.0 * w;
-                                            let signal = match active {
-                                                MonitorTab::Uvw => {
-                                                    let samples = uvw.get();
-                                                    if samples.is_empty() {
-                                                        (column as f32 * 0.13
-                                                            + phase
-                                                            + index as f32 * 2.1)
-                                                            .sin()
-                                                    } else {
-                                                        let at = (column as f32 / 119.0
-                                                            * (samples.len().saturating_sub(1))
-                                                                as f32)
-                                                            .round()
-                                                            as usize;
-                                                        samples[at][index]
-                                                    }
-                                                }
-                                                MonitorTab::IdIq => {
-                                                    let samples = id_iq.get();
-                                                    if samples.is_empty() {
-                                                        (column as f32 * 0.11
-                                                            + phase
-                                                            + index as f32 * 1.7)
-                                                            .sin()
-                                                    } else {
-                                                        let at = (column as f32 / 119.0
-                                                            * (samples.len().saturating_sub(1))
-                                                                as f32)
-                                                            .round()
-                                                            as usize;
-                                                        samples[at][index]
-                                                    }
-                                                }
-                                                MonitorTab::VdVq => {
-                                                    let samples = vd_vq.get();
-                                                    if samples.is_empty() {
-                                                        (column as f32 * 0.09
-                                                            + phase
-                                                            + index as f32 * 1.3)
-                                                            .sin()
-                                                    } else {
-                                                        let at = (column as f32 / 119.0
-                                                            * (samples.len().saturating_sub(1))
-                                                                as f32)
-                                                            .round()
-                                                            as usize;
-                                                        samples[at][index]
-                                                    }
-                                                }
-                                            };
-                                            let y = 80.0
-                                                + signal.clamp(-1.0, 1.0) * 32.0
-                                                + index as f32 * 4.0;
+                                        for column in 0..columns {
+                                            let x = column as f32 / (columns - 1) as f32 * w;
+                                            let at = (column as f32 / (columns - 1) as f32
+                                                * (values.len().saturating_sub(1)) as f32)
+                                                .round()
+                                                as usize;
+                                            let normalized = (values[at] / extent).clamp(-1.0, 1.0);
+                                            let y = 85.0 - normalized * 75.0;
                                             path = if column == 0 {
                                                 path.move_to(x, y)
                                             } else {
@@ -1658,21 +1887,51 @@ fn monitor_page(
                         )
                         .child({
                             let tab = tab.clone();
+                            let channels = tab.get().channels();
+                            let uvw = uvw.clone();
+                            let id_iq = id_iq.clone();
+                            let vd_vq = vd_vq.clone();
+                            let window = window.clone();
                             view().flex_row().gap_4().children(
-                                tab.get()
-                                    .channels()
+                                CHANNEL_COLORS
                                     .into_iter()
-                                    .filter(|label| !label.is_empty())
-                                    .map(|label| legend(label, 0x2563eb, dark.clone())),
+                                    .enumerate()
+                                    .filter_map(|(index, color)| {
+                                        let label = channels[index];
+                                        if label.is_empty() {
+                                            return None;
+                                        }
+                                        let (samples3, samples2) = match tab.get() {
+                                            MonitorTab::Uvw => (uvw.get(), Vec::new()),
+                                            MonitorTab::IdIq => (Vec::new(), id_iq.get()),
+                                            MonitorTab::VdVq => (Vec::new(), vd_vq.get()),
+                                        };
+                                        let series = sample_series(
+                                            tab.get(),
+                                            index,
+                                            &samples3,
+                                            &samples2,
+                                            window.get() as usize,
+                                        );
+                                        let stats = wave_stats(&series);
+                                        Some(legend(label, color, dark.clone(), stats))
+                                    })
+                                    .collect::<Vec<_>>(),
                             )
                         }),
                 )
                 .child(info_card(
                     "采样通道",
                     vec![
-                        ("pipe3", "U/V/W 三相电流，int16 ADC × 6"),
-                        ("pipe4", "Id/Iq 电流，小端 float32 × 2"),
-                        ("pipe5", "Vd/Vq 电压，小端 float32 × 2"),
+                        (
+                            "pipe3",
+                            format!(
+                                "U/V/W 三相电流，int16 ADC × 6，增益 {:.3} V/A",
+                                uvw_gain.get()
+                            ),
+                        ),
+                        ("pipe4", "Id/Iq 电流，小端 float32 × 2".to_owned()),
+                        ("pipe5", "Vd/Vq 电压，小端 float32 × 2".to_owned()),
                     ],
                     dark.clone(),
                 )),
@@ -1680,14 +1939,25 @@ fn monitor_page(
         .into_element()
 }
 
-fn legend(label: &'static str, color: u32, dark: Memo<bool>) -> impl IntoElement {
+fn legend(label: &'static str, color: u32, dark: Memo<bool>, stats: WaveStats) -> impl IntoElement {
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
     view()
         .flex_row()
         .items_center()
         .gap_1()
         .child(view().size(px(8.0)).rounded_full().bg(rgb(color)))
-        .child(text(label).text_xs().text_color(move || rgb(muted.get())))
+        .child(
+            text(if stats.count == 0 {
+                label.to_owned()
+            } else {
+                format!(
+                    "{} 均值 {:.2} / {:.2}~{:.2}",
+                    label, stats.mean, stats.min, stats.max
+                )
+            })
+            .text_xs()
+            .text_color(move || rgb(muted.get())),
+        )
 }
 
 fn log_page(
@@ -1695,6 +1965,7 @@ fn log_page(
     paused: Signal<bool>,
     timestamp: Signal<bool>,
     font_scale: Signal<f32>,
+    persist_display: impl Fn() + Clone + 'static,
     dark: Memo<bool>,
     toggle_logs: impl Fn() + Clone + 'static,
     clear_logs: impl Fn() + Clone + 'static,
@@ -1738,7 +2009,11 @@ fn log_page(
                                     },
                                     {
                                         let timestamp = timestamp.clone();
-                                        move || timestamp.update(|value| *value = !*value)
+                                        let persist_display = persist_display.clone();
+                                        move || {
+                                            timestamp.update(|value| *value = !*value);
+                                            persist_display();
+                                        }
                                     },
                                     dark.clone(),
                                 ))
@@ -1746,9 +2021,12 @@ fn log_page(
                                     "-",
                                     {
                                         let font_scale = font_scale.clone();
+                                        let persist_display = persist_display.clone();
                                         move || {
-                                            font_scale
-                                                .update(|value| *value = (*value - 0.1).max(0.6))
+                                            font_scale.update(|value| {
+                                                *value = (*value - 0.1).max(config::FONT_SCALE_MIN)
+                                            });
+                                            persist_display();
                                         }
                                     },
                                     dark.clone(),
@@ -1757,9 +2035,12 @@ fn log_page(
                                     "+",
                                     {
                                         let font_scale = font_scale.clone();
+                                        let persist_display = persist_display.clone();
                                         move || {
-                                            font_scale
-                                                .update(|value| *value = (*value + 0.1).min(2.3))
+                                            font_scale.update(|value| {
+                                                *value = (*value + 0.1).min(config::FONT_SCALE_MAX)
+                                            });
+                                            persist_display();
                                         }
                                     },
                                     dark.clone(),
@@ -1815,13 +2096,17 @@ fn small_action(
 }
 
 fn settings_page(
-    dark: Memo<bool>,
     theme_mode: Signal<config::ThemeMode>,
     baud: Signal<u32>,
     window: Signal<u32>,
+    speed: Signal<f64>,
+    uvw_gain: Signal<f32>,
+    log_timestamp: Signal<bool>,
+    log_font_scale: Signal<f32>,
     connected: Signal<bool>,
     toggle_sampling: impl Fn() + Clone + 'static,
 ) -> AnyElement {
+    let dark = computed(move || theme_test::use_dark(nsh_core::element::dark(), theme_mode.get()));
     let card = reactive_color(dark.clone(), |palette| palette.card);
     let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
@@ -1832,13 +2117,20 @@ fn settings_page(
         let theme_mode = theme_mode.clone();
         let baud = baud.clone();
         let window = window.clone();
+        let speed = speed.clone();
+        let uvw_gain = uvw_gain.clone();
+        let log_timestamp = log_timestamp.clone();
+        let log_font_scale = log_font_scale.clone();
         move || {
-            config::AppSettings {
-                theme: theme_mode.get(),
-                baud: baud.get(),
-                sample_window: window.get(),
-            }
-            .save();
+            save_all(
+                theme_mode.clone(),
+                baud.clone(),
+                window.clone(),
+                speed.clone(),
+                uvw_gain.clone(),
+                log_timestamp.clone(),
+                log_font_scale.clone(),
+            );
         }
     };
     scroll()
@@ -1859,25 +2151,68 @@ fn settings_page(
                         .justify_between()
                         .child(
                             view()
-                                .child(text("深色主题").font_weight(FontWeight::MEDIUM))
+                                .child(text("界面主题").font_weight(FontWeight::MEDIUM))
                                 .child(
-                                    text("切换界面配色")
-                                        .text_sm()
-                                        .text_color(move || rgb(muted.get())),
+                                    text(move || {
+                                        format!(
+                                            "当前：{}",
+                                            match theme_mode.get() {
+                                                config::ThemeMode::System => "跟随系统",
+                                                config::ThemeMode::Light => "浅色",
+                                                config::ThemeMode::Dark => "深色",
+                                            }
+                                        )
+                                    })
+                                    .text_sm()
+                                    .text_color(move || rgb(muted.get())),
                                 ),
                         )
-                        .child(nsh_base::switch().checked(move || dark.get()).on_change({
-                            let theme_mode = theme_mode.clone();
-                            let save_settings = save_settings.clone();
-                            move |value: &bool| {
-                                theme_mode.set(if *value {
-                                    config::ThemeMode::Dark
-                                } else {
-                                    config::ThemeMode::Light
-                                });
-                                save_settings();
-                            }
-                        })),
+                        .child(
+                            view().flex_row().gap_1().children(
+                                [
+                                    (config::ThemeMode::System, "系统"),
+                                    (config::ThemeMode::Light, "浅色"),
+                                    (config::ThemeMode::Dark, "深色"),
+                                ]
+                                .into_iter()
+                                .map({
+                                    let theme_mode = theme_mode.clone();
+                                    let save_settings = save_settings.clone();
+                                    move |(mode, label)| {
+                                        let theme_mode = theme_mode.clone();
+                                        let save_settings = save_settings.clone();
+                                        button()
+                                            .on_press(move || {
+                                                theme_mode.set(mode);
+                                                save_settings();
+                                            })
+                                            .px_3()
+                                            .py_2()
+                                            .rounded(px(7.0))
+                                            .bg({
+                                                let theme_mode = theme_mode.clone();
+                                                move || {
+                                                    if theme_mode.get() == mode {
+                                                        rgb(0x2563eb)
+                                                    } else {
+                                                        rgb(secondary_button.get())
+                                                    }
+                                                }
+                                            })
+                                            .child(text(label).text_sm().text_color({
+                                                let theme_mode = theme_mode.clone();
+                                                move || {
+                                                    if theme_mode.get() == mode {
+                                                        rgb(0xffffff)
+                                                    } else {
+                                                        rgb(secondary_button_text.get())
+                                                    }
+                                                }
+                                            }))
+                                    }
+                                }),
+                            ),
+                        ),
                 )
                 .child(
                     view()
@@ -1905,8 +2240,8 @@ fn settings_page(
                                 .value(move || {
                                     Some(nsh_base::SliderValue::Single(window.get() as f64))
                                 })
-                                .min(200.0)
-                                .max(2000.0)
+                                .min(config::SAMPLE_WINDOW_MIN as f64)
+                                .max(config::SAMPLE_WINDOW_MAX as f64)
                                 .step(100.0)
                                 .on_change({
                                     let window = window.clone();
@@ -1918,7 +2253,7 @@ fn settings_page(
                                 }),
                         )
                         .child(
-                            text("设置监控页默认显示的历史采样点数。")
+                            text("设置监控页显示的历史采样点数，采样缓存按此上限滚动。")
                                 .text_sm()
                                 .text_color(move || rgb(muted.get())),
                         ),
@@ -1942,8 +2277,118 @@ fn settings_page(
                                         .text_color(move || rgb(muted.get())),
                                 ),
                         )
+                        .child(view().flex_row().gap_1().children(
+                            config::BAUD_RATES.into_iter().map({
+                                let baud = baud.clone();
+                                let save_settings = save_settings.clone();
+                                move |rate| {
+                                    let baud = baud.clone();
+                                    let save_settings = save_settings.clone();
+                                    button()
+                                        .on_press(move || {
+                                            baud.set(rate);
+                                            save_settings();
+                                        })
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(6.0))
+                                        .bg(move || {
+                                            if baud.get() == rate {
+                                                rgb(0x2563eb)
+                                            } else {
+                                                rgb(secondary_button.get())
+                                            }
+                                        })
+                                        .child(text(format!("{rate}")).text_xs().text_color(
+                                            move || {
+                                                if baud.get() == rate {
+                                                    rgb(0xffffff)
+                                                } else {
+                                                    rgb(secondary_button_text.get())
+                                                }
+                                            },
+                                        ))
+                                }
+                            }),
+                        )),
+                )
+                .child(
+                    view()
+                        .p_5()
+                        .rounded(px(14.0))
+                        .bg(move || rgb(card.get()))
+                        .border_1()
+                        .border_color(move || rgb(card_border.get()))
+                        .flex_col()
+                        .gap_3()
                         .child(
-                            text("在设备页选择后生效")
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(text("默认转速").font_weight(FontWeight::MEDIUM))
+                                .child(
+                                    text(move || format!("{} rpm", speed.get() as u32))
+                                        .text_lg()
+                                        .text_color(rgb(0x2563eb)),
+                                ),
+                        )
+                        .child(
+                            nsh_base::slider()
+                                .value(move || Some(nsh_base::SliderValue::Single(speed.get())))
+                                .min(config::SPEED_MIN)
+                                .max(config::SPEED_MAX)
+                                .step(config::SPEED_STEP)
+                                .on_change({
+                                    let speed = speed.clone();
+                                    let save_settings = save_settings.clone();
+                                    move |value: &nsh_base::SliderValue| {
+                                        speed.set(value.start());
+                                        save_settings();
+                                    }
+                                }),
+                        ),
+                )
+                .child(
+                    view()
+                        .p_5()
+                        .rounded(px(14.0))
+                        .bg(move || rgb(card.get()))
+                        .border_1()
+                        .border_color(move || rgb(card_border.get()))
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(text("UVW 采样增益").font_weight(FontWeight::MEDIUM))
+                                .child(
+                                    text(move || format!("{:.3} V/A", uvw_gain.get()))
+                                        .text_lg()
+                                        .text_color(rgb(0x2563eb)),
+                                ),
+                        )
+                        .child(
+                            nsh_base::slider()
+                                .value(move || {
+                                    Some(nsh_base::SliderValue::Single(uvw_gain.get() as f64))
+                                })
+                                .min(0.02)
+                                .max(1.0)
+                                .step(0.01)
+                                .on_change({
+                                    let uvw_gain = uvw_gain.clone();
+                                    let save_settings = save_settings.clone();
+                                    move |value: &nsh_base::SliderValue| {
+                                        uvw_gain.set(value.start() as f32);
+                                        save_settings();
+                                    }
+                                }),
+                        )
+                        .child(
+                            text("把 ADC 原始值换算为电流：raw / 4096 × 3.3 / 增益。")
                                 .text_sm()
                                 .text_color(move || rgb(muted.get())),
                         ),
@@ -1990,10 +2435,18 @@ fn settings_page(
                 .child(info_card(
                     "当前配置",
                     vec![
-                        ("串口波特率", "由设备页选择"),
-                        ("采样窗口", "默认 1000 点"),
-                        ("日志缓存", "最近 5000 行"),
-                        ("心跳策略", "500ms 请求 / 700ms 超时"),
+                        ("串口波特率", format!("当前 {} bps", baud.get())),
+                        ("采样窗口", format!("{} 点", window.get())),
+                        ("日志缓存", format!("最近 {} 行", config::LOG_LIMIT)),
+                        (
+                            "心跳策略",
+                            format!(
+                                "{}ms 请求 / {}ms 超时",
+                                protocol::HEARTBEAT_INTERVAL.as_millis(),
+                                protocol::LINK_TIMEOUT.as_millis()
+                            ),
+                        ),
+                        ("UVW 增益", format!("{:.3} V/A", uvw_gain.get())),
                     ],
                     dark.clone(),
                 )),
@@ -2003,7 +2456,7 @@ fn settings_page(
 
 fn info_card(
     title: &'static str,
-    rows: Vec<(&'static str, &'static str)>,
+    rows: Vec<(&'static str, String)>,
     dark: Memo<bool>,
 ) -> AnyElement {
     let card = reactive_color(dark.clone(), |palette| palette.card);
@@ -2054,5 +2507,46 @@ mod tests {
         assert_eq!(disconnect_label("/dev/cu.one", true, "/dev/cu.one"), "断开");
         assert_eq!(disconnect_label("/dev/cu.two", true, "/dev/cu.one"), "连接");
         assert_eq!(disconnect_label("/dev/cu.two", false, ""), "连接");
+    }
+
+    #[test]
+    fn sample_series_uses_only_the_visible_window() {
+        let samples = [[1.0; 3], [2.0; 3], [3.0; 3]];
+        assert_eq!(
+            sample_series(MonitorTab::Uvw, 0, &samples, &[], 2),
+            vec![2.0, 3.0]
+        );
+    }
+
+    #[test]
+    fn wave_stats_reports_range_and_mean() {
+        let stats = wave_stats(&[-2.0, 0.0, 4.0]);
+        assert_eq!(stats.min, -2.0);
+        assert_eq!(stats.max, 4.0);
+        assert!((stats.mean - 2.0 / 3.0).abs() < f32::EPSILON);
+        assert_eq!(stats.count, 3);
+    }
+
+    #[test]
+    fn wave_extent_is_symmetric_and_nonzero() {
+        let a = [-3.0_f32, 1.0];
+        let b = [2.0_f32];
+        assert_eq!(wave_extent(&[&a, &b]), 3.0);
+        assert_eq!(wave_extent(&[&[]]), 1e-6);
+    }
+
+    #[test]
+    fn protocol_summary_follows_the_timing_constants() {
+        let rows = protocol_summary();
+        assert!(
+            rows[2]
+                .1
+                .contains(&protocol::HEARTBEAT_INTERVAL.as_millis().to_string())
+        );
+        assert!(
+            rows[2]
+                .1
+                .contains(&protocol::LINK_TIMEOUT.as_millis().to_string())
+        );
     }
 }
