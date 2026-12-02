@@ -32,7 +32,7 @@ test("motor controls require a connected device", async () => {
   await app.press("text:控制");
   await app.press("text:启动电机");
   expect(app.texts()).toContain("启动命令已发送");
-  expect(app.texts()).toContain("运行中");
+  expect(app.texts()).toContain("确认中");
 });
 
 test("pauses and clears logs", async () => {
