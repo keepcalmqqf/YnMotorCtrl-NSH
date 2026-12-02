@@ -3,8 +3,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nsh_base::button;
+use nsh_base::{SelectItem, button};
 use nsh_core::desktop::{WindowAttributes, WindowKind};
+use nsh_core::element::{StyleRefinement, Styled};
 use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
 
@@ -193,6 +194,84 @@ fn divider(dark: Memo<bool>) -> View {
     view().h(px(1.0)).w_full().bg(move || rgb(border.get()))
 }
 
+fn baud_select(
+    baud: Signal<u32>,
+    card: Memo<u32>,
+    card_border: Memo<u32>,
+    muted: Memo<u32>,
+    accent: Memo<u32>,
+    on_change: impl Fn(u32) + Clone + 'static,
+) -> impl IntoElement {
+    let items: Vec<SelectItem> = config::BAUD_RATES
+        .into_iter()
+        .map(|rate| SelectItem::new(rate.to_string(), format!("{rate} bps")))
+        .collect();
+    let value = {
+        let baud = baud.clone();
+        move || Some(SharedString::from(baud.get().to_string()))
+    };
+    let trigger_bg = card.clone();
+    let trigger_border = card_border.clone();
+    let popup_bg = card.clone();
+    let popup_border = card_border.clone();
+    let row_text = muted.clone();
+    nsh_base::select()
+        .items(items)
+        .value(value)
+        .accessibility_label("波特率")
+        .trigger(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px_4()
+                .py_2()
+                .rounded(px(10.0))
+                .bg(move || rgb(trigger_bg.get()))
+                .border_1()
+                .border_color(move || rgb(trigger_border.get()))
+                .child(
+                    text(move || format!("{} bps", baud.get()))
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .child(
+                    text("▾")
+                        .text_sm()
+                        .text_color(move || rgb(muted.get())),
+                ),
+        )
+        .popup_style(move |style: StyleRefinement| {
+            style
+                .bg(move || rgb(popup_bg.get()))
+                .border_1()
+                .border_color(move || rgb(popup_border.get()))
+                .rounded(px(12.0))
+                .p_1()
+        })
+        .item_style(move |style: StyleRefinement| {
+            style
+                .px_3()
+                .py_2()
+                .rounded(px(8.0))
+                .text_sm()
+                .text_color(move || rgb(row_text.get()))
+                .selected(|style| style.text_color(move || rgb(accent.get())))
+        })
+        .on_change(move |selected: &Option<SharedString>| {
+            if let Some(rate) = selected
+                .as_ref()
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|rate| config::BAUD_RATES.contains(rate))
+            {
+                on_change(rate);
+            }
+        })
+        .w(px(180.0))
+}
+
 fn kv_row(label: &'static str, value: impl IntoReactive<SharedString>, dark: Memo<bool>) -> View {
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
     view()
@@ -323,6 +402,7 @@ const PAGES: [Page; 5] = [
 ];
 
 #[component]
+/// The app's root view: the motor control and monitoring UI.
 pub fn App() -> impl IntoElement {
     let settings = config::AppSettings::load();
     let page = signal(Page::Device);
@@ -917,6 +997,7 @@ pub fn App() -> impl IntoElement {
                                         connect.clone(),
                                         disconnect.clone(),
                                         scan.clone(),
+                                        persist_display.clone(),
                                     )
                                     .into_element(),
                                     Page::Control => control_page(
@@ -1247,15 +1328,13 @@ fn device_page(
     connect: impl Fn() + Clone + 'static,
     disconnect: impl Fn() + Clone + 'static,
     scan: impl Fn() + Clone + 'static,
+    persist_display: impl Fn() + Clone + 'static,
 ) -> AnyElement {
     let card = reactive_color(dark.clone(), |palette| palette.card);
     let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
     let accent = reactive_color(dark.clone(), |palette| palette.accent);
     let on_accent = reactive_color(dark.clone(), |palette| palette.on_accent);
-    let secondary_button = reactive_color(dark.clone(), |palette| palette.secondary_button);
-    let secondary_button_text =
-        reactive_color(dark.clone(), |palette| palette.secondary_button_text);
     scroll()
         .flex_1()
         .child(
@@ -1290,24 +1369,50 @@ fn device_page(
                                 ),
                         )
                         .child(
-                            button()
-                                .on_press(scan.clone())
-                                .px_4()
-                                .py_2()
-                                .rounded(px(10.0))
-                                .bg(move || rgb(accent.get()))
-                                .active(|style| style.opacity(0.7))
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_3()
                                 .child(
-                                    text(move || {
-                                        if scanning.get() {
-                                            "扫描中…"
-                                        } else {
-                                            "扫描设备"
+                                    text("波特率")
+                                        .text_sm()
+                                        .text_color(move || rgb(muted.get())),
+                                )
+                                .child(baud_select(
+                                    baud.clone(),
+                                    card.clone(),
+                                    card_border.clone(),
+                                    muted.clone(),
+                                    accent.clone(),
+                                    {
+                                        let baud = baud.clone();
+                                        let persist_display = persist_display.clone();
+                                        move |rate| {
+                                            baud.set(rate);
+                                            persist_display();
                                         }
-                                    })
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || rgb(on_accent.get())),
+                                    },
+                                ))
+                                .child(
+                                    button()
+                                        .on_press(scan.clone())
+                                        .px_4()
+                                        .py_2()
+                                        .rounded(px(10.0))
+                                        .bg(move || rgb(accent.get()))
+                                        .active(|style| style.opacity(0.7))
+                                        .child(
+                                            text(move || {
+                                                if scanning.get() {
+                                                    "扫描中…"
+                                                } else {
+                                                    "扫描设备"
+                                                }
+                                            })
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || rgb(on_accent.get())),
+                                        ),
                                 ),
                         ),
                 )
@@ -1381,67 +1486,6 @@ fn device_page(
                             .into_element()
                     }
                 }))
-                .child(
-                    view()
-                        .flex_col()
-                        .gap_3()
-                        .p_5()
-                        .rounded(px(16.0))
-                        .bg(move || rgb(card.get()))
-                        .border_1()
-                        .border_color(move || rgb(card_border.get()))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .child(text("波特率").font_weight(FontWeight::SEMIBOLD))
-                                .child(
-                                    text(move || format!("{} bps", baud.get()))
-                                        .text_sm()
-                                        .text_color(move || rgb(muted.get())),
-                                ),
-                        )
-                        .child(view().flex_row().flex_wrap().gap_2().children(
-                            config::BAUD_RATES.into_iter().map({
-                                let baud = baud.clone();
-                                let accent = accent.clone();
-                                let on_accent = on_accent.clone();
-                                let secondary_button = secondary_button.clone();
-                                let secondary_button_text = secondary_button_text.clone();
-                                move |rate| {
-                                    let baud = baud.clone();
-                                    let accent = accent.clone();
-                                    let on_accent = on_accent.clone();
-                                    let secondary_button = secondary_button.clone();
-                                    let secondary_button_text = secondary_button_text.clone();
-                                    button()
-                                        .on_press(move || baud.set(rate))
-                                        .px_3()
-                                        .py_1()
-                                        .rounded(px(8.0))
-                                        .bg(move || {
-                                            if baud.get() == rate {
-                                                rgb(accent.get())
-                                            } else {
-                                                rgb(secondary_button.get())
-                                            }
-                                        })
-                                        .active(|style| style.opacity(0.75))
-                                        .child(text(format!("{}", rate)).text_sm().text_color(
-                                            move || {
-                                                if baud.get() == rate {
-                                                    rgb(on_accent.get())
-                                                } else {
-                                                    rgb(secondary_button_text.get())
-                                                }
-                                            },
-                                        ))
-                                }
-                            }),
-                        )),
-                )
-                .child(info_card("协议状态", protocol_summary(), dark.clone())),
         )
         .into_element()
 }

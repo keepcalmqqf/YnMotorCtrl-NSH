@@ -10,6 +10,11 @@ nsh test nsh.json --trace    # headless: what the root mounts, and the time of e
 nsh package --target web     # or ios, android, macos, linux, windows
 ```
 
+Cross-compiling for Windows on macOS uses `cargo-xwin`: install it with
+`cargo install --locked cargo-xwin`, add the target with
+`rustup target add x86_64-pc-windows-msvc`, and install LLVM's `llvm-ar` with
+`rustup component add llvm-tools-preview` (the `ring` crate's C build needs it).
+
 `nsh run` and `nsh package` mount the root on every platform, the browser included, without QuickJS: the app is Rust
 and native code from start to end (in the browser, with NSH's page script). Rust edits rebuild and restart the app.
 
