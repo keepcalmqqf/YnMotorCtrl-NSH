@@ -1,13 +1,15 @@
 //! The app shell: a fixed macOS-style sidebar and a compact page toolbar.
 
 use nsh_base::button;
-use nsh_core::element::{StyleRefinement, Styled};
+use nsh_core::element::{LayoutAnimation, LayoutCurve, LayoutTransition, StyleRefinement, Styled};
 use nsh_core::prelude::*;
 
 use crate::core::types::{PAGES, Page};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{RADIUS, ROW_HEIGHT, SIDEBAR_WIDTH};
 use crate::ui::widgets::{StatusTone, reactive_color, status_badge};
+
+const SIDEBAR_MOTION: LayoutTransition = LayoutTransition::new(LayoutCurve::EaseOut, 180.0);
 
 fn page_icon(page: Page) -> IconName {
     match page {
@@ -24,9 +26,38 @@ pub fn sidebar(
     connected: Signal<bool>,
     link_online: Signal<bool>,
     port: Signal<String>,
+    collapsed: Signal<bool>,
     dark: Memo<bool>,
 ) -> AnyElement {
     let sidebar_bg = reactive_color(dark.clone(), |palette| palette.sidebar);
+    let border = reactive_color(dark.clone(), |palette| palette.border);
+    view()
+        .w(move || px(if collapsed.get() { 0.0 } else { SIDEBAR_WIDTH }))
+        .flex_shrink_0()
+        .flex_col()
+        .overflow_hidden()
+        .pointer_events(move || {
+            if collapsed.get() {
+                PointerEvents::None
+            } else {
+                PointerEvents::Auto
+            }
+        })
+        .accessibility_elements_hidden(move || collapsed.get())
+        .bg(move || rgb(sidebar_bg.get()))
+        .border_r(move || px(if collapsed.get() { 0.0 } else { 1.0 }))
+        .border_color(move || rgb(border.get()))
+        .child(sidebar_content(page, connected, link_online, port, dark))
+        .into_element()
+}
+
+fn sidebar_content(
+    page: Signal<Page>,
+    connected: Signal<bool>,
+    link_online: Signal<bool>,
+    port: Signal<String>,
+    dark: Memo<bool>,
+) -> AnyElement {
     let border = reactive_color(dark.clone(), |palette| palette.border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
     let subtle = reactive_color(dark.clone(), |palette| palette.subtle);
@@ -39,11 +70,9 @@ pub fn sidebar(
     let warning = reactive_color(dark.clone(), |palette| palette.warning);
     view()
         .w(px(SIDEBAR_WIDTH))
+        .h_full()
         .flex_shrink_0()
         .flex_col()
-        .bg(move || rgb(sidebar_bg.get()))
-        .border_r_1()
-        .border_color(move || rgb(border.get()))
         .child(
             view().px_4().pt_4().pb_1p5().child(
                 text("工作区")
@@ -188,6 +217,7 @@ pub fn sidebar(
 }
 
 pub fn top_bar(
+    sidebar_collapsed: Signal<bool>,
     connected: Signal<bool>,
     link_online: Signal<bool>,
     title_bar_area: Memo<Edges<Points>>,
@@ -196,6 +226,8 @@ pub fn top_bar(
     let toolbar = reactive_color(dark.clone(), |palette| palette.toolbar);
     let border = reactive_color(dark.clone(), |palette| palette.border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
+    let hover = reactive_color(dark.clone(), |palette| palette.hover);
+    let accent = reactive_color(dark.clone(), |palette| palette.accent);
     let content = reactive_color(dark, |palette| palette.content);
     let foreground = reactive_color(dark.clone(), |palette| palette.foreground);
     view()
@@ -215,6 +247,39 @@ pub fn top_bar(
                 .gap_2p5()
                 .pl(move || px(16.0_f32.max(title_bar_area.get().left.0.max(0.0))))
                 .pr_4()
+                .child(
+                    view().window_drag(false).child(
+                        button()
+                            .on_press(move || {
+                                animate_layout(LayoutAnimation::all(SIDEBAR_MOTION));
+                                sidebar_collapsed.update(|collapsed| *collapsed = !*collapsed);
+                            })
+                            .accessibility_label(move || {
+                                Some(SharedString::from(if sidebar_collapsed.get() {
+                                    "显示侧边栏"
+                                } else {
+                                    "隐藏侧边栏"
+                                }))
+                            })
+                            .expanded(move || !sidebar_collapsed.get())
+                            .size(px(30.0))
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(RADIUS))
+                            .hover(move |style: StyleRefinement| style.bg(move || rgb(hover.get())))
+                            .active(|style: StyleRefinement| style.opacity(0.7))
+                            .focus_visible(|style: StyleRefinement| {
+                                style
+                                    .outline(px(2.0))
+                                    .outline_color(move || rgb(accent.get()))
+                            })
+                            .child(
+                                icon(IconName::PanelLeft, 16.0)
+                                    .text_color(move || rgb(foreground.get())),
+                            ),
+                    ),
+                )
                 .child(
                     view()
                         .size(px(30.0))
@@ -247,10 +312,7 @@ pub fn top_bar(
                         ),
                 ),
         )
-        .child(
-            view()
-                .flex_1()
-        )
+        .child(view().flex_1())
         .child(
             view()
                 .flex_row()

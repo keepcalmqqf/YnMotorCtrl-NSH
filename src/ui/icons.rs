@@ -23,6 +23,7 @@ pub enum IconName {
     Plug,
     Clock,
     Activity,
+    PanelLeft,
 }
 
 const DEVICE_PATH: &str = r#"<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>"#;
@@ -44,6 +45,8 @@ const TRASH_PATH: &str = r#"<path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1
 const PLUG_PATH: &str = r#"<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>"#;
 const CLOCK_PATH: &str = r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#;
 const ACTIVITY_PATH: &str = r#"<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>"#;
+const PANEL_LEFT_PATH: &str =
+    r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>"#;
 
 pub fn icon(name: IconName, size: f32) -> Svg {
     svg(ImageSrc::svg_markup(&format!(
@@ -78,6 +81,7 @@ impl IconName {
             Self::Plug => PLUG_PATH,
             Self::Clock => CLOCK_PATH,
             Self::Activity => ACTIVITY_PATH,
+            Self::PanelLeft => PANEL_LEFT_PATH,
         }
     }
 }

@@ -28,6 +28,7 @@ pub fn App() -> impl IntoElement {
     let monitor_tab = signal(crate::core::types::MonitorTab::Uvw);
     let connected = signal(false);
     let link_online = signal(false);
+    let sidebar_collapsed = signal(false);
     let connected_port = signal(String::new());
     let scanning = signal(false);
     let devices_scanned = signal(false);
@@ -571,6 +572,7 @@ pub fn App() -> impl IntoElement {
                     .bg(move || rgb(theme::palette(dark.get()).app_background))
                     .text_color(move || rgb(theme::palette(dark.get()).foreground))
                     .child(top_bar(
+                        sidebar_collapsed,
                         connected.clone(),
                         link_online.clone(),
                         title_bar_area,
@@ -585,6 +587,7 @@ pub fn App() -> impl IntoElement {
                                 connected.clone(),
                                 link_online.clone(),
                                 connected_port_for_shell.clone(),
+                                sidebar_collapsed,
                                 dark.clone(),
                             ))
                             .child(view().flex_1().child(dynamic({
