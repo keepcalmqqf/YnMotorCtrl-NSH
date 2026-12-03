@@ -203,6 +203,7 @@ pub fn control_page(
                                                 speed.set(preset as f64);
                                                 persist_speed();
                                             })
+                                            .cursor_pointer()
                                             .h(px(24.0))
                                             .px_2p5()
                                             .rounded(px(RADIUS))
@@ -439,6 +440,7 @@ fn action_button_dynamic(
     let on_accent = reactive_color(dark, |palette| palette.on_accent);
     button()
         .on_press(move || on_press())
+        .cursor_pointer()
         .h(px(CONTROL_HEIGHT + 4.0))
         .px_4()
         .flex_row()

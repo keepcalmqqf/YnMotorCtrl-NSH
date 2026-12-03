@@ -411,6 +411,7 @@ fn device_row(
                         );
                     }
                 })
+                .cursor_pointer()
                 .test_id(&format!("connect-{}", path))
                 .h(px(CONTROL_HEIGHT))
                 .px_3()

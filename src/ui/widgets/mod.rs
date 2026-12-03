@@ -82,6 +82,7 @@ pub fn toolbar_button(
     let on_accent = reactive_color(dark, |palette| palette.on_accent);
     button()
         .on_press(move || on_press())
+        .cursor_pointer()
         .h(px(CONTROL_HEIGHT))
         .px_3()
         .flex_row()
@@ -161,6 +162,7 @@ pub fn action_button(
     let accent = reactive_color(dark, |palette| palette.accent);
     button()
         .on_press(move || on_press())
+        .cursor_pointer()
         .h(px(CONTROL_HEIGHT))
         .px_3()
         .flex_row()
@@ -261,6 +263,7 @@ pub fn icon_button(
     let accent = reactive_color(dark, |palette| palette.accent);
     button()
         .on_press(move || on_press())
+        .cursor_pointer()
         .accessibility_label(accessibility_label)
         .size(px(CONTROL_HEIGHT))
         .items_center()
@@ -461,6 +464,7 @@ where
                 tab()
                     .selected(chosen)
                     .on_press(move |_: &()| on_press())
+                    .cursor_pointer()
                     .flex_1()
                     .h(px(24.0))
                     .flex_row()
@@ -525,6 +529,7 @@ pub fn theme_segmented(
                 let muted = muted.clone();
                 button()
                     .on_press(move || on_select(mode))
+                    .cursor_pointer()
                     .h(px(24.0))
                     .px_3()
                     .flex_row()
@@ -586,6 +591,7 @@ pub fn baud_select(
         .accessibility_label("波特率")
         .trigger(
             view()
+                .cursor_pointer()
                 .w(px(148.0))
                 .h(px(CONTROL_HEIGHT))
                 .flex_row()
@@ -617,6 +623,7 @@ pub fn baud_select(
         .list_style(|style: StyleRefinement| style.max_h(px(240.0)))
         .item_style(move |style: StyleRefinement| {
             style
+                .cursor_pointer()
                 .px_2p5()
                 .h(px(26.0))
                 .rounded(px(RADIUS_SM))
@@ -651,7 +658,7 @@ pub fn value_slider(
         .min(min)
         .max(max)
         .step(step)
-        .track_style(|style| style.h(px(24.0)).justify_center())
+        .track_style(|style| style.cursor_pointer().h(px(24.0)).justify_center())
         .indicator_style({
             let rail = rail.clone();
             move |style| {
@@ -673,6 +680,7 @@ pub fn value_slider(
                 let accent = accent.clone();
                 let thumb_border = thumb_border.clone();
                 style
+                    .cursor_pointer()
                     .size(px(14.0))
                     .rounded_full()
                     .bg(move || rgb(thumb_border.get()))
@@ -698,6 +706,7 @@ pub fn toggle_switch(
         .checked(move || checked.get())
         .accessibility_label(accessibility_label)
         .on_change(move |value: &bool| on_change(*value))
+        .cursor_pointer()
         .w(px(34.0))
         .h(px(20.0))
         .p(px(2.0))

@@ -264,6 +264,7 @@ pub fn settings_page(
                                                 let toggle_sampling = toggle_sampling.clone();
                                                 move || toggle_sampling()
                                             })
+                                            .cursor_pointer()
                                             .h(px(CONTROL_HEIGHT))
                                             .px_3()
                                             .flex_row()

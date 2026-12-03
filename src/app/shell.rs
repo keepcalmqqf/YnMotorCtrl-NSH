@@ -104,6 +104,7 @@ fn sidebar_content(
                         let accent_text = accent_text.clone();
                         button()
                             .on_press(move || page.set(item))
+                            .cursor_pointer()
                             .flex_row()
                             .items_center()
                             .gap_2p5()
@@ -254,6 +255,7 @@ pub fn top_bar(
                                 animate_layout(LayoutAnimation::all(SIDEBAR_MOTION));
                                 sidebar_collapsed.update(|collapsed| *collapsed = !*collapsed);
                             })
+                            .cursor_pointer()
                             .accessibility_label(move || {
                                 Some(SharedString::from(if sidebar_collapsed.get() {
                                     "显示侧边栏"
