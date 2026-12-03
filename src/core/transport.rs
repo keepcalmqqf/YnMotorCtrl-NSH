@@ -171,7 +171,11 @@ impl SerialTransportHandle {
     /// The rate the OS actually applied, used to mirror Qt's
     /// `connectPort()` early return (same port *and* same live baud rate).
     pub fn baud_rate(&self) -> Option<u32> {
-        self.write.lock().unwrap().as_ref().and_then(|port| port.baud_rate().ok())
+        self.write
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|port| port.baud_rate().ok())
     }
 
     #[cfg(unix)]

@@ -105,8 +105,8 @@ pub fn parse_ansi(line: &str) -> Vec<LogSegment> {
     sink.segments
 }
 
-pub const LOG_TIMESTAMP_COLOR: u32 = 0x94a3b8;
-pub const LOG_FOREGROUND: u32 = 0x86efac;
+pub const LOG_TIMESTAMP_COLOR: u32 = 0x7c8b9e;
+pub const LOG_FOREGROUND: u32 = 0xd5dbe3;
 
 pub fn split_timestamp(line: &str) -> Option<(String, String)> {
     let rest = line.strip_prefix('[')?;
@@ -177,7 +177,8 @@ pub fn log_line_element(line: &str, separated: bool, font_scale: f32) -> AnyElem
 
 fn text_element(content: String, color: u32, bold: bool, dim: bool, font_scale: f32) -> AnyElement {
     let mut element = nsh_core::prelude::text(content)
-        .text_sm()
+        .font_family(crate::ui::widgets::MONO_FAMILY)
+        .line_height(px(19.0 * font_scale.max(0.8)))
         .text_color(rgb(color));
     if bold {
         element = element.font_weight(FontWeight::BOLD);
@@ -186,7 +187,7 @@ fn text_element(content: String, color: u32, bold: bool, dim: bool, font_scale: 
         element = element.opacity(0.65);
     }
     element
-        .text_size(px((14.0 * font_scale).max(8.0).min(32.0)))
+        .text_size(px((12.5 * font_scale).max(8.0).min(32.0)))
         .into_element()
 }
 

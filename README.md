@@ -58,6 +58,7 @@ no-file, event-driven Rust design:
 nsh run                      # this machine's backend; --target ios, android, web, macos, linux or windows
 nsh check                    # cargo check of the crate, then type checks App.test.tsx
 nsh test                     # cargo test, then App.test.tsx: the root tested from TypeScript, headless; --target to run it on a platform
+nsh test Screenshots.test.tsx --target macos --display 1  # NSH-drawn light/dark captures in screenshots/
 nsh test nsh.json --trace    # headless: what the root mounts, and the time of each commit
 nsh package --target web     # or ios, android, macos, linux, windows
 ```

@@ -161,7 +161,9 @@ impl SerialProtocol {
                         self.header[4] = byte;
                         self.rx_index = 5;
                     } else {
-                        events.push(ProtocolEvent::Error(ParseError::InvalidHeaderCrc.to_string()));
+                        events.push(ProtocolEvent::Error(
+                            ParseError::InvalidHeaderCrc.to_string(),
+                        ));
                         self.rx_index = 0;
                     }
                 }
@@ -246,7 +248,9 @@ impl SerialProtocol {
         let valid = crc8(&self.payload) == self.header[3];
         self.rx_index = 0;
         if !valid {
-            events.push(ProtocolEvent::Error(ParseError::InvalidPayloadCrc.to_string()));
+            events.push(ProtocolEvent::Error(
+                ParseError::InvalidPayloadCrc.to_string(),
+            ));
             return;
         }
         match pipe {
@@ -818,9 +822,11 @@ mod tests {
         let mut bytes = frame(0x02, b"ignored payload");
         bytes.extend(frame(PIPE_LOG, b"recovered\n"));
         let events = protocol.feed(&bytes);
-        assert!(events
-            .iter()
-            .any(|event| matches!(event, ProtocolEvent::Log(line) if line == "recovered")));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ProtocolEvent::Log(line) if line == "recovered"))
+        );
     }
 
     #[test]

@@ -2,8 +2,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use nsh_core::desktop::{WindowAttributes, WindowKind};
-use nsh_core::element::desktop::window as app_window;
+use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind};
+use nsh_core::element::desktop::{title_bar, window as app_window};
 use nsh_core::prelude::*;
 
 use crate::app::shell::{sidebar, top_bar};
@@ -524,10 +524,15 @@ pub fn App() -> impl IntoElement {
     };
 
     let mut window_attributes = WindowAttributes::for_kind(WindowKind::Normal);
-    window_attributes.min_size = Some(Some(size(px(920.0), px(640.0))));
+    window_attributes.min_size = Some(Some(size(px(1000.0), px(680.0))));
+    let mut title_bar_options = TitleBarOptions::default();
+    title_bar_options.style = TitleBarStyle::Hidden;
+    title_bar_options.height = Some(px(52.0));
+    window_attributes.title_bar = Some(title_bar_options);
     app_window()
         .id("main")
-        .default_size(size(px(1180.0), px(780.0)))
+        .title("YnMotorCtrl")
+        .default_size(size(px(1240.0), px(820.0)))
         .attributes(window_attributes)
         .content({
             let page = page.clone();
@@ -546,6 +551,7 @@ pub fn App() -> impl IntoElement {
             let uvw_gain = uvw_gain.clone();
             let baud = baud.clone();
             let sample_window = sample_window.clone();
+            let connected_port_for_shell = connected_port.clone();
             let message = message.clone();
             let logs = logs.clone();
             let sampling_handle = sampling_handle.clone();
@@ -558,6 +564,8 @@ pub fn App() -> impl IntoElement {
             let toggle_logs = toggle_logs.clone();
             let clear_logs = clear_logs.clone();
             move || {
+                let chrome = title_bar();
+                let title_bar_height = chrome.top.0.max(0.0);
                 view()
                     .flex_1()
                     .flex_row()
@@ -567,20 +575,22 @@ pub fn App() -> impl IntoElement {
                         page.clone(),
                         connected.clone(),
                         link_online.clone(),
+                        connected_port_for_shell.clone(),
+                        title_bar_height,
                         dark.clone(),
                     ))
                     .child(
                         view()
                             .flex_1()
                             .flex_col()
-                            .child(top_bar(
+                            .child(view().window_drag(true).child(top_bar(
                                 page.clone(),
                                 connected.clone(),
                                 link_online.clone(),
                                 message.clone(),
                                 dark.clone(),
-                            ))
-                            .child(view().flex_1().p_5().child(dynamic({
+                            )))
+                            .child(view().flex_1().child(dynamic({
                                 let page = page.clone();
                                 let connected = connected.clone();
                                 let scanning = scanning.clone();
@@ -663,6 +673,7 @@ pub fn App() -> impl IntoElement {
                                         sample_window.clone(),
                                         speed.clone(),
                                         uvw_gain.clone(),
+                                        sampling.clone(),
                                         log_timestamp.clone(),
                                         log_font_scale.clone(),
                                         apply_baud.clone(),

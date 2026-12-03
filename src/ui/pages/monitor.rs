@@ -1,6 +1,5 @@
 //! The monitor page: live waveform tabs and sampling statistics.
 
-use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::core::helpers::{
@@ -8,7 +7,11 @@ use crate::core::helpers::{
 };
 use crate::core::sampling::{SamplingHandle, Snapshot};
 use crate::core::types::MonitorTab;
-use crate::ui::widgets::{info_card, legend, reactive_color, segmented_tabs};
+use crate::ui::icons::IconName;
+use crate::ui::theme::{RADIUS, ROW_HEIGHT};
+use crate::ui::widgets::{
+    action_button, info_table, legend, page_header, reactive_color, segmented_tabs,
+};
 
 pub fn monitor_page(
     connected: Signal<bool>,
@@ -36,102 +39,86 @@ pub fn monitor_page(
             }
         }
     });
-    let card = reactive_color(dark.clone(), |palette| palette.card);
-    let card_border = reactive_color(dark.clone(), |palette| palette.card_border);
+    let content = reactive_color(dark.clone(), |palette| palette.content);
+    let border = reactive_color(dark.clone(), |palette| palette.border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
-    let subtle = reactive_color(dark.clone(), |palette| palette.subtle);
-    let accent = reactive_color(dark.clone(), |palette| palette.accent);
-    let on_accent = reactive_color(dark.clone(), |palette| palette.on_accent);
     let success = reactive_color(dark.clone(), |palette| palette.success);
-    let secondary_button = reactive_color(dark.clone(), |palette| palette.secondary_button);
-    let secondary_button_text =
-        reactive_color(dark.clone(), |palette| palette.secondary_button_text);
+    let subtle = reactive_color(dark.clone(), |palette| palette.subtle);
+    let foreground = reactive_color(dark.clone(), |palette| palette.foreground);
     let canvas_bg = reactive_color(dark.clone(), |palette| palette.canvas);
     let grid = reactive_color(dark.clone(), |palette| palette.grid);
+    let app_background = reactive_color(dark.clone(), |palette| palette.app_background);
+
     scroll()
         .flex_1()
         .child(
             view()
                 .flex_col()
                 .gap_5()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .child(
-                            view()
-                                .child(text("实时波形").text_xl().font_weight(FontWeight::BOLD))
-                        )
-                        .child(
-                            button()
-                                .on_press(toggle_sampling)
-                                .px_4()
-                                .py_2()
-                                .rounded(px(10.0))
-                                .bg(move || {
-                                    if sampling.get() {
-                                        rgb(secondary_button.get())
-                                    } else {
-                                        rgb(accent.get())
-                                    }
-                                })
-                                .active(|style| style.opacity(0.75))
-                                .child(
-                                    text(move || {
-                                        if sampling.get() {
-                                            "停止采样"
-                                        } else {
-                                            "开始采样"
-                                        }
-                                    })
-                                    .text_color(move || {
-                                        if sampling.get() {
-                                            rgb(secondary_button_text.get())
-                                        } else {
-                                            rgb(on_accent.get())
-                                        }
-                                    })
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM),
-                                ),
-                        ),
-                )
-                .child(
-                    segmented_tabs(
-                        [
-                            (MonitorTab::Uvw.label(), MonitorTab::Uvw),
-                            (MonitorTab::IdIq.label(), MonitorTab::IdIq),
-                            (MonitorTab::VdVq.label(), MonitorTab::VdVq),
-                        ],
-                        tab.clone(),
+                .p_6()
+                .child(page_header(
+                    "实时波形",
+                    "三路采样管道 · 幅值按当前窗口归一化",
+                    dark.clone(),
+                    action_button(
+                        move || {
+                            if sampling.get() {
+                                "停止采样"
+                            } else {
+                                "开始采样"
+                            }
+                        },
+                        move || {
+                            if sampling.get() {
+                                IconName::Stop
+                            } else {
+                                IconName::Activity
+                            }
+                        },
+                        move || sampling.get(),
+                        toggle_sampling.clone(),
                         dark.clone(),
                     ),
-                )
+                ))
+                .child(segmented_tabs(
+                    [
+                        (MonitorTab::Uvw.label(), MonitorTab::Uvw),
+                        (MonitorTab::IdIq.label(), MonitorTab::IdIq),
+                        (MonitorTab::VdVq.label(), MonitorTab::VdVq),
+                    ],
+                    tab.clone(),
+                    dark.clone(),
+                ))
                 .child(
                     view()
-                        .p_5()
-                        .rounded(px(16.0))
-                        .bg(move || rgb(card.get()))
-                        .border_1()
-                        .border_color(move || rgb(card_border.get()))
                         .flex_col()
-                        .gap_3()
+                        .rounded(px(RADIUS))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(move || rgb(border.get()))
+                        .bg(move || rgb(content.get()))
                         .child(
                             view()
+                                .h(px(40.0))
+                                .px_4()
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
+                                .border_b_1()
+                                .border_color(move || rgb(border.get()))
                                 .child(
                                     view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
                                         .child(
                                             text(move || tab.get().label())
-                                                .text_base()
-                                                .font_weight(FontWeight::SEMIBOLD),
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(move || rgb(foreground.get())),
                                         )
                                         .child(
-                                            text("幅值按当前窗口归一化")
+                                            text(move || format!("{} 点窗口", window.get()))
                                                 .text_xs()
                                                 .text_color(move || rgb(subtle.get())),
                                         ),
@@ -140,8 +127,8 @@ pub fn monitor_page(
                                     view()
                                         .flex_row()
                                         .items_center()
-                                        .gap_2()
-                                        .child(view().size(px(7.0)).rounded_full().bg(move || {
+                                        .gap_1p5()
+                                        .child(view().size(px(6.0)).rounded_full().bg(move || {
                                             if sampling.get() {
                                                 rgb(success.get())
                                             } else {
@@ -153,12 +140,12 @@ pub fn monitor_page(
                                                 if !sampling.get() {
                                                     "等待采样".to_owned()
                                                 } else if connected.get() {
-                                                    format!("采样中 · {} 点窗口", window.get())
+                                                    "采样中".to_owned()
                                                 } else {
-                                                    "采样已开启，等待设备连接".to_owned()
+                                                    "已开启，等待设备连接".to_owned()
                                                 }
                                             })
-                                            .text_sm()
+                                            .text_xs()
                                             .text_color(move || rgb(muted.get())),
                                         ),
                                 ),
@@ -195,9 +182,6 @@ pub fn monitor_page(
                                             .line_to(x, 220.0)
                                             .stroke();
                                     }
-                                    // Sampling is independent of the port (Qt
-                                    // keeps it across disconnects); the switch
-                                    // alone decides whether to draw.
                                     if !sampling.get() {
                                         return painter;
                                     }
@@ -230,7 +214,7 @@ pub fn monitor_page(
                                         }
                                         let mut path = Painter::new()
                                             .stroke_color(rgb(color))
-                                            .line_width(2.0)
+                                            .line_width(1.5)
                                             .begin_path();
                                         for column in 0..columns {
                                             let x = column as f32 / (columns - 1) as f32 * w;
@@ -251,70 +235,97 @@ pub fn monitor_page(
                                     painter
                                 }
                             })
-                            .h(px(220.0))
-                            .rounded(px(12.0))
+                            .h(px(240.0))
                             .bg(move || rgb(canvas_bg.get()))
-                            .border_1()
-                            .border_color(move || rgb(grid.get()))
                             .on_layout(move |frame: &Bounds<Points>| width.set(frame.size.width.0)),
                         )
-                        .child({
-                            let tab = tab.clone();
-                            let snapshot = snapshot.clone();
-                            let muted = muted.clone();
-                            text(move || {
-                                let pipe = match tab.get() {
-                                    MonitorTab::Uvw => 0,
-                                    MonitorTab::IdIq => 1,
-                                    MonitorTab::VdVq => 2,
-                                };
-                                let values = snapshot.get().latest[pipe];
-                                let labels = tab.get().channels();
-                                let parts: Vec<String> = labels
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, label)| !label.is_empty())
-                                    .map(|(index, label)| format!("{} {:.3}", label, values[index]))
-                                    .collect();
-                                format!("当前值：{}", parts.join(" · "))
-                            })
-                            .text_sm()
-                            .text_color(move || rgb(muted.get()))
-                        })
-                        .child({
-                            let tab = tab.clone();
-                            let channels = tab.get().channels();
-                            let snapshot = snapshot.clone();
-                            view().flex_row().flex_wrap().gap_3().children(
-                                channel_colors(dark.get())
-                                    .into_iter()
-                                    .enumerate()
-                                    .filter_map(|(index, color)| {
-                                        let label = channels[index];
-                                        if label.is_empty() {
-                                            return None;
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_stretch()
+                                .px_4()
+                                .py_2()
+                                .border_t_1()
+                                .border_color(move || rgb(border.get()))
+                                .children({
+                                    let tab = tab.clone();
+                                    let snapshot = snapshot.clone();
+                                    let channels = tab.get().channels();
+                                    channel_colors(dark.get())
+                                        .into_iter()
+                                        .enumerate()
+                                        .filter_map(|(index, color)| {
+                                            let label = channels[index];
+                                            if label.is_empty() {
+                                                return None;
+                                            }
+                                            let series =
+                                                snapshot_series(tab.get(), index, &snapshot.get());
+                                            let stats = wave_stats(&series);
+                                            Some(legend(label, color, dark.clone(), stats))
+                                        })
+                                        .collect::<Vec<_>>()
+                                }),
+                        )
+                        .child(
+                            view()
+                                .h(px(ROW_HEIGHT))
+                                .px_4()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .border_t_1()
+                                .border_color(move || rgb(border.get()))
+                                .bg(move || rgb(app_background.get()))
+                                .child(
+                                    text("当前值")
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || rgb(subtle.get())),
+                                )
+                                .child(
+                                    text({
+                                        let tab = tab.clone();
+                                        let snapshot = snapshot.clone();
+                                        move || {
+                                            let pipe = match tab.get() {
+                                                MonitorTab::Uvw => 0,
+                                                MonitorTab::IdIq => 1,
+                                                MonitorTab::VdVq => 2,
+                                            };
+                                            let values = snapshot.get().latest[pipe];
+                                            let labels = tab.get().channels();
+                                            let parts: Vec<String> = labels
+                                                .iter()
+                                                .enumerate()
+                                                .filter(|(_, label)| !label.is_empty())
+                                                .map(|(index, label)| {
+                                                    format!("{} {:.3}", label, values[index])
+                                                })
+                                                .collect();
+                                            parts.join("   ·   ")
                                         }
-                                        let series =
-                                            snapshot_series(tab.get(), index, &snapshot.get());
-                                        let stats = wave_stats(&series);
-                                        Some(legend(label, color, dark.clone(), stats))
                                     })
-                                    .collect::<Vec<_>>(),
-                            )
-                        }),
+                                    .text_xs()
+                                    .font_family(crate::ui::widgets::MONO_FAMILY)
+                                    .tabular_nums()
+                                    .text_color(move || rgb(muted.get())),
+                                ),
+                        ),
                 )
-                .child(info_card(
+                .child(info_table(
                     "采样通道",
                     vec![
                         (
                             "pipe3",
                             format!(
-                                "U/V/W 三相电流，int16 ADC × 6，增益 {:.3} V/A",
+                                "U/V/W 三相电流 · int16 ADC × 6 · 增益 {:.3} V/A",
                                 uvw_gain.get()
                             ),
                         ),
-                        ("pipe4", "Id/Iq 电流，小端 float32 × 2".to_owned()),
-                        ("pipe5", "Vd/Vq 电压，小端 float32 × 2".to_owned()),
+                        ("pipe4", "Id/Iq 电流 · 小端 float32 × 2".to_owned()),
+                        ("pipe5", "Vd/Vq 电压 · 小端 float32 × 2".to_owned()),
                         (
                             "累计点数",
                             format!(
