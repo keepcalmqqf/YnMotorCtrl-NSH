@@ -19,22 +19,11 @@ fn page_icon(page: Page) -> IconName {
     }
 }
 
-fn page_subtitle(page: Page) -> &'static str {
-    match page {
-        Page::Device => "串口扫描与连接",
-        Page::Control => "启停命令与目标转速",
-        Page::Monitor => "实时采样与通道统计",
-        Page::Log => "下位机 UTF-8 日志",
-        Page::Settings => "外观、采样与通信参数",
-    }
-}
-
 pub fn sidebar(
     page: Signal<Page>,
     connected: Signal<bool>,
     link_online: Signal<bool>,
     port: Signal<String>,
-    title_bar_height: f32,
     dark: Memo<bool>,
 ) -> AnyElement {
     let sidebar_bg = reactive_color(dark.clone(), |palette| palette.sidebar);
@@ -48,8 +37,6 @@ pub fn sidebar(
     let accent_text = reactive_color(dark.clone(), |palette| palette.accent_text);
     let success = reactive_color(dark.clone(), |palette| palette.success);
     let warning = reactive_color(dark.clone(), |palette| palette.warning);
-    let content = reactive_color(dark, |palette| palette.content);
-
     view()
         .w(px(SIDEBAR_WIDTH))
         .flex_shrink_0()
@@ -58,48 +45,7 @@ pub fn sidebar(
         .border_r_1()
         .border_color(move || rgb(border.get()))
         .child(
-            // Brand row: a neutral tool tile, then the product name.
-            view()
-                .px_4()
-                .pt(px(title_bar_height.max(0.0) + 8.0))
-                .pb_4()
-                .flex_row()
-                .items_center()
-                .gap_2p5()
-                .child(
-                    view()
-                        .size(px(30.0))
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(RADIUS))
-                        .bg(move || rgb(content.get()))
-                        .border_1()
-                        .border_color(move || rgb(border.get()))
-                        .child(
-                            icon(IconName::Motor, 16.0).text_color(move || rgb(foreground.get())),
-                        ),
-                )
-                .child(
-                    view()
-                        .flex_col()
-                        .overflow_hidden()
-                        .child(
-                            text("YnMotorCtrl")
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate(),
-                        )
-                        .child(
-                            text("电机调试控制台")
-                                .text_xs()
-                                .text_color(move || rgb(subtle.get()))
-                                .truncate(),
-                        ),
-                ),
-        )
-        .child(
-            view().px_4().pb_1p5().child(
+            view().px_4().pt_4().pb_1p5().child(
                 text("工作区")
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
@@ -242,51 +188,68 @@ pub fn sidebar(
 }
 
 pub fn top_bar(
-    page: Signal<Page>,
     connected: Signal<bool>,
     link_online: Signal<bool>,
-    message: Signal<String>,
+    title_bar_area: Memo<Edges<Points>>,
     dark: Memo<bool>,
 ) -> AnyElement {
     let toolbar = reactive_color(dark.clone(), |palette| palette.toolbar);
     let border = reactive_color(dark.clone(), |palette| palette.border);
     let muted = reactive_color(dark.clone(), |palette| palette.muted);
+    let content = reactive_color(dark, |palette| palette.content);
+    let foreground = reactive_color(dark.clone(), |palette| palette.foreground);
     view()
-        .h(px(56.0))
+        .h(move || title_bar_area.get().top)
         .flex_shrink_0()
         .flex_row()
         .items_center()
-        .justify_between()
-        .gap_6()
-        .px_6()
         .bg(move || rgb(toolbar.get()))
         .border_b_1()
         .border_color(move || rgb(border.get()))
+        .window_drag(true)
         .child(
             view()
-                .flex_col()
-                .gap_0p5()
-                .flex_1()
-                .overflow_hidden()
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .gap_2p5()
+                .pl(move || px(16.0_f32.max(title_bar_area.get().left.0.max(0.0))))
+                .pr_4()
                 .child(
-                    text(move || page.get().label())
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_height(px(20.0)),
+                    view()
+                        .size(px(30.0))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(RADIUS))
+                        .bg(move || rgb(content.get()))
+                        .border_1()
+                        .border_color(move || rgb(border.get()))
+                        .child(
+                            icon(IconName::Motor, 16.0).text_color(move || rgb(foreground.get())),
+                        ),
                 )
                 .child(
-                    text(move || {
-                        let message = message.get();
-                        if message.is_empty() {
-                            page_subtitle(page.get()).to_owned()
-                        } else {
-                            message
-                        }
-                    })
-                    .text_xs()
-                    .text_color(move || rgb(muted.get()))
-                    .truncate(),
+                    view()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(
+                            text("YnMotorCtrl")
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        )
+                        .child(
+                            text("电机调试控制台")
+                                .text_xs()
+                                .text_color(move || rgb(muted.get()))
+                                .truncate(),
+                        ),
                 ),
+        )
+        .child(
+            view()
+                .flex_1()
         )
         .child(
             view()
@@ -294,6 +257,7 @@ pub fn top_bar(
                 .items_center()
                 .gap_1p5()
                 .flex_shrink_0()
+                .pr(move || px(16.0_f32.max(title_bar_area.get().right.0.max(0.0))))
                 .child(status_badge(
                     move || {
                         if connected.get() && link_online.get() {

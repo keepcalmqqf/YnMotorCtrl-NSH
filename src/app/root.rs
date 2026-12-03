@@ -564,32 +564,29 @@ pub fn App() -> impl IntoElement {
             let toggle_logs = toggle_logs.clone();
             let clear_logs = clear_logs.clone();
             move || {
-                let chrome = title_bar();
-                let title_bar_height = chrome.top.0.max(0.0);
+                let title_bar_area = computed(title_bar);
                 view()
                     .flex_1()
-                    .flex_row()
+                    .flex_col()
                     .bg(move || rgb(theme::palette(dark.get()).app_background))
                     .text_color(move || rgb(theme::palette(dark.get()).foreground))
-                    .child(sidebar(
-                        page.clone(),
+                    .child(top_bar(
                         connected.clone(),
                         link_online.clone(),
-                        connected_port_for_shell.clone(),
-                        title_bar_height,
+                        title_bar_area,
                         dark.clone(),
                     ))
                     .child(
                         view()
+                            .flex_row()
                             .flex_1()
-                            .flex_col()
-                            .child(view().window_drag(true).child(top_bar(
+                            .child(sidebar(
                                 page.clone(),
                                 connected.clone(),
                                 link_online.clone(),
-                                message.clone(),
+                                connected_port_for_shell.clone(),
                                 dark.clone(),
-                            )))
+                            ))
                             .child(view().flex_1().child(dynamic({
                                 let page = page.clone();
                                 let connected = connected.clone();
