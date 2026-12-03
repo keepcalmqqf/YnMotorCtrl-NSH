@@ -17,8 +17,8 @@ use crate::ui::pages::{
     control::control_page, device::device_page, log::log_page, monitor::monitor_page,
     settings::settings_page,
 };
+use crate::ui::appearance;
 use crate::ui::theme;
-use crate::ui::theme_test;
 
 #[component]
 /// The app's root view: the motor control and monitoring UI.
@@ -50,7 +50,7 @@ pub fn App() -> impl IntoElement {
     let protocol = Arc::new(Mutex::new(SerialProtocol::new()));
     let sampling_handle =
         SamplingHandle::new(sampling::DEFAULT_CAPACITY, settings.sample_window as usize);
-    let dark = computed(move || theme_test::use_dark(nsh_core::element::dark(), theme_mode.get()));
+    let dark = computed(move || appearance::use_dark(nsh_core::element::dark(), theme_mode.get()));
     effect({
         let theme_mode = theme_mode.clone();
         let uvw_gain = uvw_gain.clone();

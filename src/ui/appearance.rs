@@ -1,3 +1,6 @@
+//! Resolves the effective appearance (dark or light) from the user's setting
+//! and the current system appearance.
+
 use crate::core::config::ThemeMode;
 
 pub fn use_dark(system_dark: bool, mode: ThemeMode) -> bool {

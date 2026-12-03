@@ -26,7 +26,7 @@ pub fn settings_page(
     toggle_sampling: impl Fn() + Clone + 'static,
 ) -> AnyElement {
     let dark = computed(move || {
-        crate::ui::theme_test::use_dark(nsh_core::element::dark(), theme_mode.get())
+        crate::ui::appearance::use_dark(nsh_core::element::dark(), theme_mode.get())
     });
     let content = reactive_color(dark.clone(), |palette| palette.content);
     let border = reactive_color(dark.clone(), |palette| palette.border);
